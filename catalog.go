@@ -38,15 +38,12 @@ type Catalog struct {
 	imageURL string // images must be below this address
 	images   string
 	client   *http.Client
-	mu       sync.Mutex // one update at a time
-	files    map[string]download
-}
-
-// download is a catalog file kept for retries after a failed update: the
-// source allows one download a day.
-type download struct {
-	data []byte
-	at   time.Time
+	mu       sync.Mutex // held while the catalog files are replaced or read
+	files    string     // folder of the catalog files
+	pictures string
+	broken   map[string]time.Time // pictures that could not be used
+	delay    time.Duration        // between two pictures
+	wake     chan struct{}
 }
 
 func sameHost(req *http.Request, via []*http.Request) error {
@@ -62,7 +59,11 @@ func newCatalog(store *Store, data string) *Catalog {
 		baseURL:  catalogURL,
 		imageURL: "https://cdn.rebrickable.com/",
 		images:   filepath.Join(data, "images"),
-		files:    map[string]download{},
+		files:    filepath.Join(data, "catalog"),
+		pictures: filepath.Join(data, "pictures"),
+		broken:   map[string]time.Time{},
+		delay:    100 * time.Millisecond,
+		wake:     make(chan struct{}, 1),
 		client:   &http.Client{Timeout: 2 * time.Minute, CheckRedirect: sameHost},
 	}
 }
@@ -79,12 +80,29 @@ func (c *Catalog) Run(ctx context.Context) {
 			slog.Warn("catalog update failed, trying again later", "error", err)
 			wait = 10 * time.Minute
 		}
+		if err := c.completeFiles(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("cannot download the catalog files, trying again later", "error", err)
+			wait = 10 * time.Minute
+		} else if err := c.ImportParts(ctx); err != nil && ctx.Err() == nil {
+			slog.Warn("cannot import part lists, trying again later", "error", err)
+			wait = 10 * time.Minute
+		}
 		c.fetchMissingImages(ctx)
+		c.fetchPictures(ctx)
 		select {
 		case <-ctx.Done():
 			return
+		case <-c.wake:
 		case <-time.After(wait):
 		}
+	}
+}
+
+// Wake tells Run that there is a new set.
+func (c *Catalog) Wake() {
+	select {
+	case c.wake <- struct{}{}:
+	default:
 	}
 }
 
@@ -109,7 +127,10 @@ func (c *Catalog) Update(ctx context.Context) error {
 
 	// Download everything first: the transaction must not wait for the network.
 	themes := map[string][2]string{} // id: name, parent
-	err := c.readCSV(ctx, "themes", []string{"id", "name", "parent_id"}, func(r []string) error {
+	if err := c.refreshFiles(ctx); err != nil {
+		return err
+	}
+	err := c.readCSV("themes", []string{"id", "name", "parent_id"}, func(r []string) error {
 		themes[r[0]] = [2]string{r[1], r[2]}
 		return nil
 	})
@@ -117,7 +138,7 @@ func (c *Catalog) Update(ctx context.Context) error {
 		return err
 	}
 	var sets []CatalogSet
-	err = c.readCSV(ctx, "sets", []string{"set_num", "name", "year", "theme_id", "num_parts", "img_url"}, func(r []string) error {
+	err = c.readCSV("sets", []string{"set_num", "name", "year", "theme_id", "num_parts", "img_url"}, func(r []string) error {
 		year, err1 := strconv.Atoi(r[2])
 		parts, err2 := strconv.Atoi(r[4])
 		if err := errors.Join(err1, err2); err != nil {
@@ -156,7 +177,6 @@ func (c *Catalog) Update(ctx context.Context) error {
 		return err
 	})
 	if err == nil {
-		clear(c.files)
 		slog.Info("catalog updated", "sets", len(sets))
 	}
 	return err
@@ -205,18 +225,81 @@ func get(ctx context.Context, client *http.Client, url string, limit int64) ([]b
 	return data, err
 }
 
-// readCSV downloads a catalog file and calls row with the wanted columns.
-func (c *Catalog) readCSV(ctx context.Context, name string, columns []string, row func([]string) error) error {
-	file := c.files[name]
-	if time.Since(file.at) >= catalogMinAge {
+// catalogFiles belong together: the part lists of a set are spread over
+// several files. They stay on disk because they are too large for the
+// database, ImportParts copies the lists of the sets in the inventory.
+var catalogFiles = []string{
+	"themes", "sets", "inventories", "inventory_minifigs", "inventory_parts", "parts", "colors", "minifigs", "elements",
+}
+
+func csvPath(dir, name string) string { return filepath.Join(dir, name+".csv.gz") }
+
+func isFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+// checkGzip reads everything: the checksum is at the end.
+func checkGzip(data []byte) error {
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(io.Discard, io.LimitReader(zr, maxCatalogFile))
+	return err
+}
+
+// refreshFiles downloads all catalog files and then replaces the old ones, so
+// that readers never see files of different days. After a failure it goes on
+// with the files it already has.
+func (c *Catalog) refreshFiles(ctx context.Context) error {
+	staging := c.files + ".new"
+	if err := os.MkdirAll(staging, 0o700); err != nil {
+		return err
+	}
+	for _, name := range catalogFiles {
+		path := csvPath(staging, name)
+		if info, err := os.Stat(path); err == nil && time.Since(info.ModTime()) < catalogMinAge {
+			continue
+		}
 		data, err := get(ctx, c.client, c.baseURL+name+".csv.gz", maxCatalogFile)
 		if err != nil {
 			return err
 		}
-		file = download{data, time.Now()}
-		c.files[name] = file
+		if err := checkGzip(data); err != nil {
+			return fmt.Errorf("%s is damaged: %w", name, err)
+		}
+		if err := writeFile(path, data); err != nil {
+			return err
+		}
 	}
-	zr, err := gzip.NewReader(bytes.NewReader(file.data))
+	if err := os.RemoveAll(c.files); err != nil {
+		return err
+	}
+	return os.Rename(staging, c.files)
+}
+
+// completeFiles downloads the catalog files if an older version of the app has
+// not stored all of them.
+func (c *Catalog) completeFiles(ctx context.Context) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, name := range catalogFiles {
+		if !isFile(csvPath(c.files, name)) {
+			return c.refreshFiles(ctx)
+		}
+	}
+	return nil
+}
+
+// readCSV reads a catalog file and calls row with the wanted columns.
+func (c *Catalog) readCSV(name string, columns []string, row func([]string) error) error {
+	f, err := os.Open(csvPath(c.files, name))
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	zr, err := gzip.NewReader(f)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}
@@ -280,19 +363,23 @@ func (c *Catalog) FetchImage(ctx context.Context, s CatalogSet) error {
 	if _, err := os.Stat(path); err == nil {
 		return nil
 	}
-	if !strings.HasPrefix(s.ImgURL, c.imageURL) {
-		return fmt.Errorf("unexpected image address %q", s.ImgURL)
+	return c.fetchImage(ctx, s.ImgURL, path)
+}
+
+func (c *Catalog) fetchImage(ctx context.Context, url, path string) error {
+	if !strings.HasPrefix(url, c.imageURL) {
+		return fmt.Errorf("unexpected image address %q", url)
 	}
-	data, err := get(ctx, c.client, s.ImgURL, maxImage)
+	data, err := get(ctx, c.client, url, maxImage)
 	if err != nil {
 		return err
 	}
 	switch t := http.DetectContentType(data); t {
 	case "image/jpeg", "image/png", "image/webp", "image/gif":
 	default:
-		return fmt.Errorf("%s is not an image but %s", s.ImgURL, t)
+		return fmt.Errorf("%s is not an image but %s", url, t)
 	}
-	if err := os.MkdirAll(c.images, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
 	return writeFile(path, data)

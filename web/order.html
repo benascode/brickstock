@@ -1,0 +1,37 @@
+{{define "content"}}{{$d := .Data}}{{$o := $d.Order}}
+<p><a href="/orders">Alle Bestellungen</a> · {{date $o.CreatedAt}} · {{$o.Pieces}} Teile, {{$o.Open}} unterwegs</p>
+{{if $d.Open}}
+{{if eq $o.Supplier "lego"}}
+<ol class="steps">
+  <li>Liste herunterladen: {{range $d.Lists}}<a href="{{$o.URL}}/lego/{{.}}" download>Datei {{.}}</a> {{end}}</li>
+  <li>Bei <a href="https://www.lego.com/de-ch/pick-and-build/pick-a-brick" target="_blank" rel="noopener noreferrer">LEGO Pick a Brick</a> auf «Liste hochladen» gehen{{if gt (len $d.Lists) 1}}, eine Datei nach der anderen{{end}}.</li>
+  <li>Bietet LEGO eine Datei mit nicht verfügbaren Teilen an, hier hochladen. Diese Teile kommen dann auf die Liste für BrickLink.
+    <form method="post" action="{{$o.URL}}/unavailable" enctype="multipart/form-data" class="filter">
+      <input type="file" name="file" accept=".csv,text/csv" required aria-label="CSV-Datei von LEGO"><button class="secondary">Einlesen</button></form></li>
+  <li>Bei LEGO bestellen. Unter 12 CHF kommt eine Servicegebühr dazu.</li>
+</ol>
+{{else}}
+<ol class="steps">
+  <li><a href="{{$o.URL}}/bricklink" download>Wunschliste herunterladen</a></li>
+  <li>Bei BrickLink unter <a href="https://www.bricklink.com/v2/wanted/upload.page" target="_blank" rel="noopener noreferrer">Want › Upload</a> das Format «BrickLink XML» wählen und den Inhalt der Datei einfügen.</li>
+  <li>Bei der Händlersuche auf den Versand in die Schweiz achten.</li>
+</ol>
+{{if $d.Manual}}<h2>Von Hand suchen</h2>
+<p>Diese Teile haben bei BrickLink oft eine andere Nummer und fehlen in der Wunschliste. Der Link zeigt die Nummern der anderen Kataloge.</p>
+<ul>{{range $d.Manual}}<li>{{.Quantity}}× <a href="{{.CatalogURL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>, {{.Color}} ({{.PartNum}})</li>{{end}}</ul>{{end}}
+{{end}}
+<h2>Unterwegs</h2>
+<form method="post" action="{{$o.URL}}/items">
+  <ul class="parts">{{range $d.Open}}{{template "position" (position . true)}}{{end}}</ul>
+  <p class="filter"><button name="action" value="received">Ausgewählte sind angekommen</button>
+  <button name="action" value="remove" class="secondary">{{if eq $o.Supplier "lego"}}Ausgewählte sind nicht erhältlich{{else}}Ausgewählte doch nicht bestellt{{end}}</button>
+  <button name="action" value="all" class="secondary">Alles ist angekommen</button></p>
+</form>
+{{else if not $d.Received}}<p>Diese Bestellung ist leer.</p>{{end}}
+{{if $d.Received}}<h2>Angekommen</h2>
+<p>Die Teile sind auf den Sets gebucht.</p>
+{{template "positions" $d.Received}}{{end}}
+<details><summary>Bestellung löschen</summary>
+  <form method="post" action="{{$o.URL}}/delete"><p>Was noch unterwegs ist, gilt dann wieder als fehlend. Angekommenes bleibt gebucht.</p>
+  <button class="danger">Endgültig löschen</button></form></details>
+{{end}}

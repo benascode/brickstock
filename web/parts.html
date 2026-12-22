@@ -1,0 +1,42 @@
+{{define "part"}}{{$p := .Part}}
+<li class="part" id="p{{$p.ID}}" data-state="{{$p.State}}">
+  <span class="picture small"><img src="{{$p.PictureURL}}" alt="" loading="lazy"></span>
+  <div>
+    <strong>{{$p.Name}}</strong>
+    <p class="muted">{{template "swatch" $p.RGB}}{{$p.Color}} · {{$p.PartNum}}</p>
+    <form method="post" action="{{.Set.URL}}/parts/{{$p.ID}}" class="count">
+      <input type="hidden" name="show" value="{{.Show}}">
+      <label><input type="number" name="found" min="0" max="{{$p.Quantity}}" inputmode="numeric" value="{{if $p.Counted}}{{$p.Found}}{{end}}" aria-label="Gefunden"> von {{$p.Quantity}}</label>
+      <button class="secondary">OK</button>
+      <button name="all" value="{{$p.Quantity}}">{{if eq $p.Quantity 1}}Ist da{{else}}Alle {{$p.Quantity}}{{end}}</button>
+    </form>
+    <p class="warn" role="alert" hidden>Nicht gespeichert. Prüfe Eingabe und Verbindung.</p>
+  </div>
+</li>{{end}}
+
+{{define "content"}}{{$d := .Data}}
+<p><a href="{{$d.Set.URL}}">Zurück zum Set</a></p>
+{{if not $d.Ready}}<p>Die Teileliste wird gerade geladen. <a href="{{$d.Set.URL}}/parts">Seite neu laden</a></p>
+{{else if not $d.Progress.Total}}<p>Für dieses Set gibt es im Katalog keine Teileliste.</p>
+{{else}}
+<div class="sticky">{{template "progress" $d.Progress}}
+<nav aria-label="Teile filtern">{{range $d.Shows}}<a href="{{$d.Set.URL}}/parts{{with .Value}}?show={{.}}{{end}}"{{if eq .Value $d.Show}} aria-current="page"{{end}}>{{.Label}}</a> {{end}}</nav></div>
+{{range $f := $d.Figs}}
+<section class="card fig">
+  <div class="fighead"><span class="picture small"><img src="{{.PictureURL}}" alt="" loading="lazy"></span>
+  <div><h2>{{if gt .Quantity 1}}{{.Quantity}}× {{end}}{{.Name}}</h2><p class="muted">Minifigur</p></div>
+  <form method="post" action="{{$d.Set.URL}}/figs/{{.Num}}"><input type="hidden" name="show" value="{{$d.Show}}"><button>Rest ist da</button></form></div>
+  <ul class="parts">{{range .Parts}}{{template "part" (part $d.Set $d.Show .)}}{{end}}</ul>
+</section>
+{{end}}
+{{if $d.Parts}}<h2>Bausteine</h2>
+<ul class="parts">{{range $d.Parts}}{{template "part" (part $d.Set $d.Show .)}}{{end}}</ul>
+{{else if not $d.Figs}}<p>Keine Teile in dieser Ansicht.</p>{{end}}
+{{if .User.CanEdit}}
+<details><summary>Alles auf einmal</summary>
+  <form method="post" action="{{$d.Set.URL}}/count"><p>Schon gezählte Teile bleiben, wie sie sind.</p><button class="secondary">Alle offenen Teile sind da</button></form>
+  <form method="post" action="{{$d.Set.URL}}/reset"><button class="danger">Zählung löschen und neu beginnen</button></form>
+</details>
+{{end}}
+{{end}}
+{{end}}
