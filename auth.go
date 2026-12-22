@@ -21,7 +21,7 @@ import (
 const (
 	roleAdmin  = "admin"  // everything, including accounts
 	roleEditor = "editor" // sets and locations
-	roleViewer = "viewer" // look only
+	roleViewer = "viewer" // look and count parts
 )
 
 const (

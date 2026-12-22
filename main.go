@@ -35,6 +35,8 @@ func run() error {
 	data := flag.String("data", env("BRICKSTOCK_DATA", "data"), "folder for the database and files")
 	https := flag.Bool("https", env("BRICKSTOCK_HTTPS", "false") == "true", "the app is served over HTTPS by a proxy: send cookies over HTTPS only")
 	health := flag.Bool("health", false, "check a running instance and exit")
+	backup := flag.Bool("backup", false, "write a backup to standard output and exit")
+	restoring := flag.Bool("restore", false, "read a backup from standard input into an empty data folder and exit")
 	flag.Parse()
 
 	if *health {
@@ -44,18 +46,31 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	if *restoring {
+		return restore(ctx, *data, os.Stdin)
+	}
+	if *backup && !hasDatabase(*data) {
+		return fmt.Errorf("there is no database in %s", *data)
+	}
 	store, err := openStore(*data)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
 
+	if *backup {
+		return store.Backup(ctx, *data, os.Stdout)
+	}
+	if err := cleanBackups(*data); err != nil {
+		return err
+	}
+
 	catalog := newCatalog(store, *data)
 	library := newLibrary(store, *data)
 	if err := library.Clean(); err != nil {
 		return err
 	}
-	srv, err := newServer(store, catalog, library, *https)
+	srv, err := newServer(store, catalog, library, *data, *https)
 	if err != nil {
 		return err
 	}

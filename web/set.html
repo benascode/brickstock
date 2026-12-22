@@ -24,6 +24,9 @@
   <p class="muted">Erfasst am {{date $s.AddedAt}}</p>
   </div>
 </div>
+<h2>Teile</h2>
+{{template "progress" .Data.Progress}}
+<p><a href="{{$s.URL}}/parts">Teile zählen</a></p>
 <h2>Anleitungen</h2>
 {{if eq .Data.Search "pending"}}<p>Die Anleitungen werden gerade bei LEGO gesucht und geladen. Das kann einige Minuten dauern. <a href="{{$s.URL}}">Seite neu laden</a></p>
 {{else if eq .Data.Search "failed"}}<p class="error">Die Anleitungen konnten nicht vollständig geladen werden. Es wird später nochmals versucht.</p>

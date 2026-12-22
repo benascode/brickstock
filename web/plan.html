@@ -1,0 +1,30 @@
+{{define "content"}}{{$d := .Data}}
+<p><a href="/orders">Bisherige Bestellungen</a></p>
+{{if not $d.Sets}}<p>Es gibt nichts zu bestellen. Zähle zuerst die Teile eines Sets. Was schon bestellt ist, erscheint hier nicht mehr.</p>
+{{else}}
+<form method="get" class="card">
+  <fieldset><legend>Für welche Sets?</legend>
+  {{range $d.Sets}}<label class="check"><input type="checkbox" name="set" value="{{.ID}}"{{if .Selected}} checked{{end}}> {{.Name}} ({{.Pieces}})</label>{{end}}
+  </fieldset>
+  <button class="secondary">Auswahl übernehmen</button>
+</form>
+{{if $d.LEGO}}
+<h2>LEGO Pick a Brick</h2>
+<p>{{len $d.LEGO}} verschiedene Teile haben eine LEGO-Nummer. Ob LEGO sie noch verkauft, zeigt sich beim Hochladen der Liste.</p>
+<form method="post" action="/orders"><input type="hidden" name="supplier" value="lego">
+  {{range $d.Sets}}{{if .Selected}}<input type="hidden" name="set" value="{{.ID}}">{{end}}{{end}}
+  <button>Bestellung für LEGO vorbereiten</button></form>
+{{template "positions" $d.LEGO}}
+{{end}}
+{{if $d.BrickLink}}
+<h2>BrickLink</h2>
+<p>{{len $d.BrickLink}} verschiedene Teile gibt es bei LEGO nicht. {{if $d.LEGO}}Bestelle am besten zuerst bei LEGO: Was dort fehlt, kommt noch hier dazu.{{end}}</p>
+<form method="post" action="/orders"><input type="hidden" name="supplier" value="bricklink">
+  {{range $d.Sets}}{{if .Selected}}<input type="hidden" name="set" value="{{.ID}}">{{end}}{{end}}
+  <button>Bestellung für BrickLink vorbereiten</button></form>
+{{template "positions" $d.BrickLink}}
+{{end}}
+{{if $d.Unavailable}}<form method="post" action="/order/retry"><p class="muted">Einige Teile waren bei LEGO nicht erhältlich. Das Angebot ändert sich.</p>
+<button class="secondary">Wieder bei LEGO versuchen</button></form>{{end}}
+{{end}}
+{{end}}

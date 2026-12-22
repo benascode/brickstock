@@ -1,12 +1,14 @@
 package main
 
 import (
+	"archive/tar"
 	"bytes"
 	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
@@ -15,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -29,6 +32,15 @@ var testFiles = map[string]string{
 		"100-1,\"Car, red\",1999,2,50,IMAGE/100.png\n" +
 		"1000-1,100% Crane,2001,1,900,\n" +
 		"300-1,Old,1981,1,10,\n300-2,New,2000,1,20,\n",
+	"inventories":        "id,version,set_num\n9,2,100-1\n1,1,100-1\n2,1,1000-1\n3,1,fig-1\n",
+	"inventory_minifigs": "inventory_id,fig_num,quantity\n1,fig-1,2\n",
+	"inventory_parts": "inventory_id,part_num,color_id,quantity,is_spare,img_url\n" +
+		"1,3001,4,3,False,IMAGE/100.png\n1,3001,4,1,True,IMAGE/100.png\n1,973,0,1,False,\n" +
+		"3,973,0,1,False,\n9,3001,4,99,False,\n",
+	"parts":    "part_num,name\n3001,\"Brick 2 x 4\"\n973,Torso\n",
+	"colors":   "id,name,rgb\n4,Red,C91A09\n0,Black,05131D\n",
+	"elements": "element_id,part_num,color_id\n300121,3001,4\n6000001,3001,4\n",
+	"minifigs": "fig_num,name,img_url\nfig-1,Driver,IMAGE/100.png\n",
 }
 
 type app struct {
@@ -56,6 +68,13 @@ func newApp(t *testing.T) *app {
 			_ = zw.Close()
 		})
 	}
+	mux.HandleFunc("/damaged/", func(w http.ResponseWriter, _ *http.Request) {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = io.WriteString(zw, "id,name,parent_id\n1,Technic,\n")
+		_ = zw.Close()
+		_, _ = w.Write(buf.Bytes()[:buf.Len()-6])
+	})
 	mux.Handle("/moved.png", http.RedirectHandler("http://localhost:1/x.png", http.StatusFound))
 	mux.HandleFunc("/100.png", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("\x89PNG\r\n\x1a\nimage"))
@@ -94,7 +113,7 @@ func newApp(t *testing.T) *app {
 		_, _ = io.WriteString(w, "%PDF-1.7 "+r.URL.Path) //nolint:gosec // G705: test server
 	})
 
-	s, err := newServer(store, catalog, library, false)
+	s, err := newServer(store, catalog, library, dir, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +138,7 @@ func (b *browser) do(want int, method, path string, form ...string) string {
 	b.t.Helper()
 	v := url.Values{}
 	for pair := range slices.Chunk(form, 2) {
-		v.Set(pair[0], pair[1])
+		v.Add(pair[0], pair[1])
 	}
 	req, err := http.NewRequest(method, b.url+path, strings.NewReader(v.Encode()))
 	if err != nil {
@@ -231,14 +250,15 @@ func TestRoles(t *testing.T) {
 	viewer.do(200, "GET", "/sets/1")
 	editor.do(200, "POST", "/sets/1", "condition", "sealed")
 	for _, p := range []string{"/add/100-1", "/sets/1", "/sets/1/delete", "/locations", "/locations/1", "/locations/1/delete",
-		"/sets/1/instructions/search", "/sets/1/instructions/upload", "/sets/1/instructions/1/delete"} {
+		"/sets/1/instructions/search", "/sets/1/instructions/upload", "/sets/1/instructions/1/delete", "/sets/1/count", "/sets/1/reset",
+		"/orders", "/order/retry", "/orders/1/items", "/orders/1/unavailable", "/orders/1/delete"} {
 		viewer.do(403, "POST", p, "condition", "built", "name", "x")
 	}
 	for _, p := range []string{"/admin/catalog", "/admin/users", "/admin/users/1/role", "/admin/users/1/password", "/admin/users/1/delete"} {
 		viewer.do(403, "POST", p)
 		editor.do(403, "POST", p)
 	}
-	for _, p := range []string{"/", "/sets/1", "/images/100-1", "/instructions/1", "/locations", "/admin", "/account"} {
+	for _, p := range []string{"/", "/sets/1", "/images/100-1", "/instructions/1", "/sets/1/parts", "/missing", "/order", "/orders", "/orders/1", "/locations", "/admin", "/admin/backup", "/account"} {
 		mustContain(t, guest.do(200, "GET", p), `autocomplete="current-password"`)
 	}
 
@@ -290,7 +310,7 @@ func TestBrokenForm(t *testing.T) {
 	a := newApp(t)
 	b := a.admin(t)
 	b.do(200, "POST", "/add/100-1", "condition", "built", "notes", "keep")
-	b.do(400, "POST", "/sets/1", "condition", "built", "notes", strings.Repeat("x", 100<<10))
+	b.do(400, "POST", "/sets/1", "condition", "built", "notes", strings.Repeat("x", maxForm))
 	res, err := b.c.Post(a.url+"/sets/1", "application/x-www-form-urlencoded", strings.NewReader("condition=built&notes=%zz"))
 	if err != nil {
 		t.Fatal(err)
@@ -326,9 +346,17 @@ func TestCatalogUpdate(t *testing.T) {
 	if _, err := a.store.db.Exec("UPDATE meta SET value = ?", old); err != nil {
 		t.Fatal(err)
 	}
-	a.catalog.baseURL += "missing/"
+	good := a.catalog.baseURL
+	a.catalog.baseURL = good + "damaged/"
+	if err := a.catalog.Update(t.Context()); err == nil || !strings.Contains(err.Error(), "damaged") {
+		t.Errorf("damaged download: %v", err)
+	}
+	a.catalog.baseURL = good + "missing/"
 	if err := a.catalog.Update(t.Context()); err == nil {
 		t.Error("an update without files must fail")
+	}
+	if !isFile(csvPath(a.catalog.files, "sets")) {
+		t.Error("a failed update must keep the old files")
 	}
 	if _, err := a.store.CatalogSet(t.Context(), "100-1"); err != nil {
 		t.Error(err)
@@ -560,5 +588,272 @@ func TestReusedNumber(t *testing.T) {
 	}
 	if v, err := a.store.Set(t.Context(), id); err != nil || v.HasInstructions {
 		t.Errorf("set %+v, %v, want no instructions", v, err)
+	}
+}
+
+func TestParts(t *testing.T) {
+	a := newApp(t)
+	a.catalog.delay = 0
+	b := a.admin(t)
+	b.do(200, "POST", "/add/100-1", "condition", "built")
+	b.do(200, "POST", "/add/100-1", "condition", "built")
+	mustContain(t, b.do(200, "GET", "/sets/1/parts"), "wird gerade geladen")
+	for range 2 { // the second time there is nothing to do
+		if err := a.catalog.ImportParts(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	<-a.catalog.wake
+	a.catalog.fetchPictures(t.Context())
+
+	parts, err := a.store.Parts(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]string{}
+	quantities := map[string]int{}
+	for _, p := range parts {
+		ids[p.Fig+p.Name] = strconv.FormatInt(p.ID, 10)
+		quantities[p.Fig+p.Name] = p.Quantity
+	}
+	want := map[string]int{"Brick 2 x 4": 3, "Torso": 1, "fig-1Torso": 2}
+	if !maps.Equal(quantities, want) {
+		t.Fatalf("parts %v, want %v", quantities, want)
+	}
+	brick := "/sets/1/parts/" + ids["Brick 2 x 4"]
+	page := b.do(200, "GET", "/sets/1/parts")
+	mustContain(t, page, "2× Driver", "Red", "#C91A09", `>0</span> von <span data-progress="total">6<`)
+	if got := b.do(200, "GET", "/pictures/"+pictureKey(a.catalog.imageURL+"100.png")); !strings.HasPrefix(got, "\x89PNG") {
+		t.Errorf("unexpected picture %q", got)
+	}
+	b.do(404, "GET", "/pictures/..%2F..%2Fbrickstock.db")
+
+	b.do(400, "POST", brick, "found", "-1")
+	b.do(400, "POST", brick, "found", "many")
+	b.do(400, "POST", brick)
+	b.do(404, "POST", "/sets/1/parts/999", "found", "1")
+	b.do(200, "POST", brick, "found", "1")
+	mustContain(t, b.do(200, "GET", "/missing"), "2× Brick 2 x 4", "2 Teile fehlen")
+	mustContain(t, b.do(200, "GET", "/?parts=missing"), "1 Set,", "2 Teile fehlen") // the other copy is not counted
+	if strings.Contains(b.do(200, "GET", "/sets/1/parts?show=missing"), "Torso") {
+		t.Error("an open part is not missing")
+	}
+
+	// Marking the rest keeps what was counted.
+	b.do(200, "POST", "/sets/1/figs/fig-1")
+	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">5<`, `missing">2<`)
+	b.do(200, "POST", "/sets/1/count")
+	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">6<`, `missing">2<`)
+	b.do(200, "POST", brick, "found", "1", "all", "3")
+	mustContain(t, b.do(200, "GET", "/missing"), "Es fehlt nichts")
+	b.do(200, "POST", brick, "found", "99")
+	mustContain(t, b.do(200, "GET", "/sets/1"), `missing">0<`)
+	b.do(200, "POST", brick, "found", "")
+	mustContain(t, b.do(200, "GET", "/sets/1/parts?show=open"), "Brick 2 x 4")
+	b.do(200, "POST", "/sets/1/reset")
+	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">0<`)
+
+	// Children count too, and the page script gets JSON.
+	b.do(200, "POST", "/admin/users", "name", "Kim", "role", "viewer", "password", testPassword)
+	kim := a.browser(t)
+	kim.do(200, "POST", "/login", "name", "Kim", "password", testPassword)
+	req, _ := http.NewRequest(http.MethodPost, a.url+brick, strings.NewReader("found=2"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	res, err := kim.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ := io.ReadAll(res.Body)
+	if got := strings.TrimSpace(string(body)); got != `{"progress":{"total":6,"counted":3,"missing":1},"state":"missing","found":"2"}` {
+		t.Errorf("unexpected answer %s", got)
+	}
+	b.do(200, "POST", "/sets/1/delete")
+	mustContain(t, b.do(200, "GET", "/sets/2"), `counted">0<`)
+}
+
+// counted returns an app with two copies of a set, one with 2 and one with 3
+// missing red bricks and with a missing torso without a LEGO number.
+func counted(t *testing.T) (*app, *browser) {
+	t.Helper()
+	a := newApp(t)
+	b := a.admin(t)
+	b.do(200, "POST", "/add/100-1", "condition", "built")
+	b.do(200, "POST", "/add/100-1", "condition", "built")
+	if err := a.catalog.ImportParts(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	parts, err := a.store.Parts(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range parts {
+		path := "/parts/" + strconv.FormatInt(p.ID, 10)
+		switch p.Fig + p.Name {
+		case "Brick 2 x 4":
+			b.do(200, "POST", "/sets/1"+path, "found", "1")
+			b.do(200, "POST", "/sets/2"+path, "found", "0")
+		case "Torso":
+			b.do(200, "POST", "/sets/2"+path, "found", "0")
+		}
+	}
+	return a, b
+}
+
+func TestOrders(t *testing.T) {
+	_, b := counted(t)
+	page := b.do(200, "GET", "/order")
+	mustContain(t, page, "5× Brick 2 x 4", "LEGO 6000001", "1× Torso")
+	mustContain(t, b.do(200, "GET", "/order?set=1"), "2× Brick 2 x 4")
+	b.do(400, "POST", "/orders", "supplier", "lego")
+	b.do(400, "POST", "/orders", "supplier", "other", "set", "1")
+
+	b.do(200, "POST", "/orders", "supplier", "lego", "set", "1")
+	if got := b.do(200, "GET", "/orders/1/lego/1"); got != "elementId,quantity\r\n6000001,2\r\n" {
+		t.Errorf("unexpected list %q", got)
+	}
+	b.do(404, "GET", "/orders/1/lego/2")
+	b.do(404, "GET", "/orders/1/bricklink")
+
+	// What is on its way is not ordered again.
+	mustContain(t, b.do(200, "GET", "/order"), "3× Brick 2 x 4")
+	mustContain(t, b.do(200, "GET", "/missing"), "2 unterwegs")
+	b.do(200, "POST", "/orders", "supplier", "lego", "set", "1", "set", "2")
+	mustContain(t, b.do(200, "GET", "/orders/2"), "3× Brick 2 x 4")
+
+	// A delivery completes the set. Repeating it changes nothing.
+	b.do(200, "POST", "/orders/1/items", "action", "received", "position", "3001:4")
+	b.do(400, "POST", "/orders/1/items", "action", "received")
+	b.do(400, "POST", "/orders/1/items", "action", "all")
+	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">3<`, `missing">0<`)
+	mustContain(t, b.do(200, "GET", "/sets/2"), `missing">4<`)
+
+	// Refused parts go to BrickLink.
+	b.upload(400, "/orders/2/unavailable", "x.csv", "elementId,quantity,error\n999,1,x\n")
+	b.upload(400, "/orders/2/unavailable", "x.csv", b.do(200, "GET", "/orders/2/lego/1")) // the wrong file
+	b.upload(200, "/orders/2/unavailable", "x.csv", "\ufeffelementId,quantity,error\n6000001,3,Out of stock\n")
+	b.do(400, "POST", "/orders", "supplier", "lego", "set", "2")
+	mustContain(t, b.do(200, "POST", "/orders", "supplier", "bricklink", "set", "2"), "Bestellung 3: BrickLink")
+	want := "<INVENTORY>\n<ITEM><ITEMTYPE>P</ITEMTYPE><ITEMID>973</ITEMID><COLOR>11</COLOR><MINQTY>1</MINQTY></ITEM>\n" +
+		"<ITEM><ITEMTYPE>P</ITEMTYPE><ITEMID>3001</ITEMID><COLOR>5</COLOR><MINQTY>3</MINQTY></ITEM>\n</INVENTORY>\n"
+	if got := b.do(200, "GET", "/orders/3/bricklink"); got != want {
+		t.Errorf("unexpected wanted list %q", got)
+	}
+	b.do(200, "POST", "/orders/3/items", "action", "remove", "position", "973:0")
+	mustContain(t, b.do(200, "GET", "/order"), "1× Torso")
+	b.do(200, "POST", "/orders/3/delete")
+	b.do(404, "GET", "/orders/3")
+	b.do(200, "POST", "/order/retry")
+	b.do(200, "POST", "/orders", "supplier", "lego", "set", "2")
+	b.do(200, "POST", "/orders/4/items", "action", "all")
+	mustContain(t, b.do(200, "GET", "/sets/2"), `missing">1<`)
+
+	// Orders do not keep a set from being deleted.
+	b.do(200, "POST", "/sets/1/delete")
+	mustContain(t, b.do(200, "GET", "/orders/1"), "Diese Bestellung ist leer")
+}
+
+func TestLargeOrder(t *testing.T) {
+	a := newApp(t)
+	b := a.admin(t)
+	b.do(200, "POST", "/add/100-1", "condition", "built")
+	list := &partList{map[partKey]*Part{}, map[string]*Fig{}}
+	elements := map[string]string{}
+	for i := range legoListSize + 1 {
+		n := strconv.Itoa(5000 + i)
+		list.parts[partKey{"", n, "4"}] = &Part{Name: n, Color: "Red", Quantity: 1}
+		elements[n+":4"] = "9" + n
+	}
+	if err := a.store.savePartLists(t.Context(), map[string]*partList{"100-1": list}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.store.db.Exec("INSERT INTO part_counts SELECT 1, id, 0 FROM set_parts"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.store.AddOrder(t.Context(), supplierLEGO, []int64{1}, elements); err != nil {
+		t.Fatal(err)
+	}
+	for file, lines := range map[string]int{"1": legoListSize + 1, "2": 2} {
+		if n := strings.Count(b.do(200, "GET", "/orders/1/lego/"+file), "\n"); n != lines {
+			t.Errorf("file %s has %d lines, want %d", file, n, lines)
+		}
+	}
+	// Refusals in the first file must not move parts between the files.
+	second := b.do(200, "GET", "/orders/1/lego/2")
+	b.upload(200, "/orders/1/unavailable", "x.csv", "elementId,quantity,error\n95000,1,x\n95001,1,x\n")
+	if got := b.do(200, "GET", "/orders/1/lego/2"); got != second {
+		t.Errorf("second file changed from %q to %q", second, got)
+	}
+}
+
+func TestBackup(t *testing.T) {
+	a, b := counted(t)
+	if err := a.library.Add(t.Context(), Instruction{SetNum: "100-1", Title: "Scan"}, strings.NewReader("%PDF-1.4 scan")); err != nil {
+		t.Fatal(err)
+	}
+	backup := b.do(200, "GET", "/admin/backup")
+
+	dir := filepath.Join(t.TempDir(), "new")
+	if err := restore(t.Context(), dir, strings.NewReader(backup)); err != nil {
+		t.Fatal(err)
+	}
+	if err := restore(t.Context(), dir, strings.NewReader(backup)); err == nil {
+		t.Error("restore must not overwrite data")
+	}
+	s, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if v, err := s.Set(t.Context(), 1); err != nil || v.Missing != 2 || !v.HasInstructions {
+		t.Errorf("restored set %+v, %v", v, err)
+	}
+	i, err := s.Instruction(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(newLibrary(s, dir).path(i)); string(data) != "%PDF-1.4 scan" || err != nil {
+		t.Errorf("restored instruction %q, %v", data, err)
+	}
+	var sessions int
+	if err := s.db.QueryRow("SELECT count(*) FROM sessions").Scan(&sessions); err != nil || sessions != 0 {
+		t.Errorf("%d sessions in the backup, %v", sessions, err)
+	}
+
+	for name, data := range map[string]string{"cut off": backup[:len(backup)/2], "empty": "", "not a backup": strings.Repeat("x", 2048)} {
+		dir := t.TempDir()
+		if err := restore(t.Context(), dir, strings.NewReader(data)); err == nil {
+			t.Errorf("%s: restore must fail", name)
+		}
+		if files, _ := os.ReadDir(dir); len(files) != 0 {
+			t.Errorf("%s: %d files left behind", name, len(files))
+		}
+	}
+	var empty bytes.Buffer
+	ew := tar.NewWriter(&empty)
+	_ = ew.WriteHeader(&tar.Header{Name: databaseFile, Mode: 0o600, Size: 4096})
+	_, _ = ew.Write(make([]byte, 4096))
+	_ = ew.WriteHeader(&tar.Header{Name: endOfBackup, Mode: 0o600})
+	_ = ew.Close()
+	if err := restore(t.Context(), t.TempDir(), &empty); err == nil {
+		t.Error("an empty database must be refused")
+	}
+	if _, err := a.store.db.Exec("UPDATE instructions SET file = '../brickstock.db'"); err != nil {
+		t.Fatal(err)
+	}
+	if err := restore(t.Context(), t.TempDir(), strings.NewReader(b.do(200, "GET", "/admin/backup"))); err == nil {
+		t.Error("a file name outside of the folder must be refused")
+	}
+	var evil bytes.Buffer
+	tw := tar.NewWriter(&evil)
+	_ = tw.WriteHeader(&tar.Header{Name: "images/../../evil", Mode: 0o600, Size: 1})
+	_, _ = tw.Write([]byte("x"))
+	_ = tw.Close()
+	if err := restore(t.Context(), t.TempDir(), &evil); err == nil || !strings.Contains(err.Error(), "unexpected entry") {
+		t.Errorf("path outside of the folder: %v", err)
+	}
+	if files, _ := filepath.Glob(filepath.Join(a.dir, ".backup-*")); len(files) != 0 {
+		t.Errorf("left behind: %v", files)
 	}
 }
