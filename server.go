@@ -25,6 +25,7 @@ var webFiles embed.FS
 const (
 	cookieName  = "brickstock_session"
 	searchLimit = 50
+	maxForm     = 64 << 10
 )
 
 type option struct{ Value, Label string }
@@ -56,6 +57,7 @@ func badRequest(message string) error { return userError{http.StatusBadRequest, 
 type server struct {
 	store     *Store
 	catalog   *Catalog
+	library   *Library
 	https     bool
 	setupCode string // needed to create the first account
 	logins    throttle
@@ -63,8 +65,8 @@ type server struct {
 	pages     map[string]*template.Template
 }
 
-func newServer(store *Store, catalog *Catalog, https bool) (*server, error) {
-	s := &server{store: store, catalog: catalog, https: https, setupCode: rand.Text()[:12], waiting: make(chan struct{}, 32), pages: map[string]*template.Template{}}
+func newServer(store *Store, catalog *Catalog, library *Library, https bool) (*server, error) {
+	s := &server{store: store, catalog: catalog, library: library, https: https, setupCode: rand.Text()[:12], waiting: make(chan struct{}, 32), pages: map[string]*template.Template{}}
 	funcs := template.FuncMap{
 		"condition": func(v string) string { return label(conditions, v) },
 		"sets": func(n int) string {
@@ -119,6 +121,7 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("GET /{$}", s.handle(anyone, s.listSets))
 	mux.Handle("GET /sets/{id}", s.handle(anyone, s.showSet))
 	mux.Handle("GET /images/{num}", s.handle(anyone, s.image))
+	mux.Handle("GET /instructions/{id}", s.handle(anyone, s.showInstruction))
 	mux.Handle("GET /account", s.handle(anyone, s.accountForm))
 	mux.Handle("POST /account", s.handle(anyone, s.changePassword))
 
@@ -127,6 +130,9 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("POST /add/{num}", s.handle((*User).CanEdit, s.addSet))
 	mux.Handle("POST /sets/{id}", s.handle((*User).CanEdit, s.updateSet))
 	mux.Handle("POST /sets/{id}/delete", s.handle((*User).CanEdit, s.deleteSet))
+	mux.Handle("POST /sets/{id}/instructions/search", s.handle((*User).CanEdit, s.searchInstructions))
+	mux.Handle("POST /sets/{id}/instructions/upload", s.handleUpload((*User).CanEdit, s.uploadInstruction))
+	mux.Handle("POST /sets/{id}/instructions/{instruction}/delete", s.handle((*User).CanEdit, s.deleteInstruction))
 	mux.Handle("GET /locations", s.handle((*User).CanEdit, s.listLocations))
 	mux.Handle("POST /locations", s.handle((*User).CanEdit, s.addLocation))
 	mux.Handle("POST /locations/{id}", s.handle((*User).CanEdit, s.renameLocation))
@@ -145,17 +151,32 @@ func (s *server) Handler() http.Handler {
 // handle wraps a handler with the login check and error pages. A nil allowed
 // makes the route public.
 func (s *server) handle(allowed func(*User) bool, h handler) http.Handler {
+	return s.wrap(allowed, h, func(w http.ResponseWriter, r *http.Request) error {
+		r.Body = http.MaxBytesReader(w, r.Body, maxForm)
+		return r.ParseForm()
+	})
+}
+
+// handleUpload is handle for file uploads. The handler reads the body itself:
+// nothing of it may be read, let alone kept in memory, before the login check.
+func (s *server) handleUpload(allowed func(*User) bool, h handler) http.Handler {
+	return s.wrap(allowed, h, func(w http.ResponseWriter, r *http.Request) error {
+		r.Body = http.MaxBytesReader(w, r.Body, maxInstruction)
+		return nil
+	})
+}
+
+func (s *server) wrap(allowed func(*User) bool, h handler, prepare func(http.ResponseWriter, *http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		head := w.Header()
 		head.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		head.Set("X-Content-Type-Options", "nosniff")
 		head.Set("Referrer-Policy", "same-origin")
 		head.Set("Cache-Control", "no-store")
-		r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 
 		// FormValue ignores errors: half a form could clear fields. Read the form
 		// before the login check, so a slow request cannot outlive its rights.
-		formErr := r.ParseForm()
+		formErr := prepare(w, r)
 		u, err := s.currentUser(r)
 		if err == nil && allowed != nil {
 			if u == nil {
@@ -239,7 +260,7 @@ func (s *server) render(w http.ResponseWriter, u *User, status int, name, title 
 }
 
 func redirect(w http.ResponseWriter, r *http.Request, target string) error {
-	http.Redirect(w, r, target, http.StatusSeeOther)
+	http.Redirect(w, r, target, http.StatusSeeOther) //nolint:gosec // G710: all targets are local paths
 	return nil
 }
 
@@ -541,6 +562,7 @@ func (s *server) listSets(w http.ResponseWriter, r *http.Request, u *User) error
 	}
 	d := listData{Conditions: conditions, Filter: Filter{
 		Query: query, LocationID: location, Condition: r.FormValue("condition"),
+		Incomplete: r.FormValue("instructions") == "missing",
 	}}
 	if d.Sets, err = s.store.Sets(r.Context(), d.Filter); err != nil {
 		return err
@@ -555,17 +577,15 @@ func (s *server) listSets(w http.ResponseWriter, r *http.Request, u *User) error
 }
 
 type setData struct {
-	Set        Set
-	Locations  []Location
-	Conditions []option
+	Set          Set
+	Locations    []Location
+	Conditions   []option
+	Instructions []Instruction
+	Search       string
 }
 
 func (s *server) showSet(w http.ResponseWriter, r *http.Request, u *User) error {
-	id, err := pathID(r)
-	if err != nil {
-		return err
-	}
-	v, err := s.store.Set(r.Context(), id)
+	v, err := s.setOf(r)
 	if err != nil {
 		return err
 	}
@@ -573,7 +593,14 @@ func (s *server) showSet(w http.ResponseWriter, r *http.Request, u *User) error 
 	if err != nil {
 		return err
 	}
-	return s.render(w, u, http.StatusOK, "set", v.Name, setData{v, locations, conditions})
+	d := setData{Set: v, Locations: locations, Conditions: conditions}
+	if d.Instructions, err = s.store.Instructions(r.Context(), v.SetNum); err != nil {
+		return err
+	}
+	if d.Search, err = s.store.InstructionSearch(r.Context(), v.SetNum); err != nil {
+		return err
+	}
+	return s.render(w, u, http.StatusOK, "set", v.Name, d)
 }
 
 type searchData struct {
@@ -614,7 +641,7 @@ func (s *server) addForm(w http.ResponseWriter, r *http.Request, u *User) error 
 	if err != nil {
 		return err
 	}
-	return s.render(w, u, http.StatusOK, "add", "Set erfassen", setData{Set{CatalogSet: c}, locations, conditions})
+	return s.render(w, u, http.StatusOK, "add", "Set erfassen", setData{Set: Set{CatalogSet: c}, Locations: locations, Conditions: conditions})
 }
 
 // readSetForm reads the fields that belong to a physical set.
@@ -649,16 +676,16 @@ func (s *server) addSet(w http.ResponseWriter, r *http.Request, _ *User) error {
 	if err := readSetForm(r, &v); err != nil {
 		return err
 	}
-	id, err := s.store.AddSet(r.Context(), v)
-	if err != nil {
+	if v.ID, err = s.store.AddSet(r.Context(), v); err != nil {
 		return locationGone(err)
 	}
+	s.library.Wake()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	if err := s.catalog.FetchImage(ctx, c); err != nil {
 		slog.Warn("cannot fetch image, trying again later", "set", c.SetNum, "error", err)
 	}
-	return redirect(w, r, "/sets/"+strconv.FormatInt(id, 10))
+	return redirect(w, r, v.URL())
 }
 
 func (s *server) updateSet(w http.ResponseWriter, r *http.Request, _ *User) error {
@@ -673,7 +700,7 @@ func (s *server) updateSet(w http.ResponseWriter, r *http.Request, _ *User) erro
 	if err := s.store.UpdateSet(r.Context(), v); err != nil {
 		return locationGone(err)
 	}
-	return redirect(w, r, "/sets/"+strconv.FormatInt(id, 10))
+	return redirect(w, r, v.URL())
 }
 
 func (s *server) deleteSet(w http.ResponseWriter, r *http.Request, _ *User) error {

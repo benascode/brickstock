@@ -175,20 +175,29 @@ func themeName(themes map[string][2]string, id string) string {
 	return name
 }
 
-func (c *Catalog) get(ctx context.Context, url string, limit int64) ([]byte, error) {
+// request sends a GET request. Every status but 200 is an error.
+func request(ctx context.Context, client *http.Client, url string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "brickstock")
-	res, err := c.client.Do(req)
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if res.StatusCode != http.StatusOK {
+		return nil, errors.Join(fmt.Errorf("get %s: %s", url, res.Status), res.Body.Close())
+	}
+	return res, nil
+}
+
+func get(ctx context.Context, client *http.Client, url string, limit int64) ([]byte, error) {
+	res, err := request(ctx, client, url)
 	if err != nil {
 		return nil, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("get %s: %s", url, res.Status)
-	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err == nil && int64(len(data)) > limit {
 		err = fmt.Errorf("get %s: larger than %d bytes", url, limit)
@@ -200,7 +209,7 @@ func (c *Catalog) get(ctx context.Context, url string, limit int64) ([]byte, err
 func (c *Catalog) readCSV(ctx context.Context, name string, columns []string, row func([]string) error) error {
 	file := c.files[name]
 	if time.Since(file.at) >= catalogMinAge {
-		data, err := c.get(ctx, c.baseURL+name+".csv.gz", maxCatalogFile)
+		data, err := get(ctx, c.client, c.baseURL+name+".csv.gz", maxCatalogFile)
 		if err != nil {
 			return err
 		}
@@ -274,7 +283,7 @@ func (c *Catalog) FetchImage(ctx context.Context, s CatalogSet) error {
 	if !strings.HasPrefix(s.ImgURL, c.imageURL) {
 		return fmt.Errorf("unexpected image address %q", s.ImgURL)
 	}
-	data, err := c.get(ctx, s.ImgURL, maxImage)
+	data, err := get(ctx, c.client, s.ImgURL, maxImage)
 	if err != nil {
 		return err
 	}

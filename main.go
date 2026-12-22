@@ -51,7 +51,11 @@ func run() error {
 	defer store.Close()
 
 	catalog := newCatalog(store, *data)
-	srv, err := newServer(store, catalog, *https)
+	library := newLibrary(store, *data)
+	if err := library.Clean(); err != nil {
+		return err
+	}
+	srv, err := newServer(store, catalog, library, *https)
 	if err != nil {
 		return err
 	}
@@ -61,6 +65,7 @@ func run() error {
 		slog.Info("no accounts yet: open the app and enter this setup code", "code", srv.setupCode)
 	}
 	go catalog.Run(ctx)
+	go library.Run(ctx)
 
 	hs := &http.Server{
 		Addr:              *addr,
