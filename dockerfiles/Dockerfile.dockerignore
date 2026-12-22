@@ -1,0 +1,6 @@
+*
+!go/go.mod
+!go/go.sum
+!go/cmd/
+!go/internal/
+**/*_test.go

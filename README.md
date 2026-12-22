@@ -208,7 +208,7 @@ go run ./cmd/brickstock # http://127.0.0.1:8080, data in go/data
 | `go/cmd/brickstock/` | command line |
 | `go/internal/app/` | the app: catalog, instructions, parts, orders, backup |
 | `go/internal/app/web/` | HTML templates, CSS and JavaScript |
-| `dockerfiles/Dockerfile` | image for amd64 and arm64, build context `go/` |
+| `dockerfiles/Dockerfile` | image for amd64 and arm64, build context is the root |
 | `docker-compose/` | `compose.yml`, `compose.https.yml`, `.env.example` |
 | `.github/workflows/ci.yml` | lint, tests, container start |
 

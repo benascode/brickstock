@@ -6,8 +6,9 @@ name: brickstock
 services:
   brickstock:
     build:
-      context: ../go
-      dockerfile: ../dockerfiles/Dockerfile
+      # Some Compose versions refuse a Dockerfile outside of the context.
+      context: ..
+      dockerfile: dockerfiles/Dockerfile
     image: brickstock
     restart: unless-stopped
     ports:
