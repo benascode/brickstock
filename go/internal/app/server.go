@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -230,6 +230,12 @@ func (s *server) wrap(allowed func(*User) bool, h handler, prepare func(http.Res
 			s.fail(w, r, u, err)
 		}
 	})
+}
+
+// allowSlow gives large files more time than the server allows for a request.
+func allowSlow(w http.ResponseWriter) error {
+	c, end := http.NewResponseController(w), time.Now().Add(2*time.Hour)
+	return errors.Join(c.SetReadDeadline(end), c.SetWriteDeadline(end))
 }
 
 func (s *server) currentUser(r *http.Request) (*User, error) {
@@ -502,6 +508,9 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request, u *User) error {
 }
 
 func (s *server) updateCatalog(w http.ResponseWriter, r *http.Request, _ *User) error {
+	if err := allowSlow(w); err != nil {
+		return err
+	}
 	// Finish the update even if the browser gives up waiting.
 	err := s.catalog.Update(context.WithoutCancel(r.Context()))
 	if errors.Is(err, errTooSoon) {

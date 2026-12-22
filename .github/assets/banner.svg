@@ -1,9 +1,53 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" role="img" aria-label="Brickstock">
-  <rect width="1200" height="260" rx="18" fill="#15181d"/>
-  <g transform="translate(80 60)">
-    <path fill="#1f5fbf" d="M20 90V74h44v16h32V74h44v16h20v60H0V90z"/>
-    <path fill="#e0a526" d="M20 16V0h44v16h32V0h44v16h20v58H0V16z"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-labelledby="title desc">
+  <title id="title">brickstock</title>
+  <desc id="desc">brickstock keeps the set catalog and the building instructions locally, counts the parts of every set and turns the missing ones into order lists for LEGO Pick a Brick and BrickLink</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#1e293b"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#38bdf8"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="300" rx="16" fill="url(#bg)"/>
+
+  <!-- catalog + instructions -> brickstock -> order lists -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">
+    <!-- studs on top of the app box -->
+    <g fill="#38bdf8">
+      <rect x="246" y="94" width="28" height="12" rx="3"/>
+      <rect x="283" y="94" width="28" height="12" rx="3"/>
+      <rect x="320" y="94" width="28" height="12" rx="3"/>
+    </g>
+    <g stroke-width="2.5" fill="#0f172a">
+      <rect x="24" y="54" width="140" height="64" rx="10" stroke="#facc15"/>
+      <rect x="24" y="182" width="140" height="64" rx="10" stroke="#f97316"/>
+      <rect x="222" y="106" width="150" height="88" rx="10" stroke="#38bdf8"/>
+      <rect x="430" y="54" width="140" height="64" rx="10" stroke="#34d399"/>
+      <rect x="430" y="182" width="140" height="64" rx="10" stroke="#a78bfa"/>
+    </g>
+    <g stroke="#38bdf8" stroke-width="2.5" fill="none" marker-end="url(#arrow)">
+      <path d="M164 92 L216 130"/>
+      <path d="M164 208 L216 170"/>
+      <path d="M372 130 L424 92"/>
+      <path d="M372 170 L424 208"/>
+    </g>
+    <text x="94" y="83" font-size="15" fill="#f8fafc">catalog</text>
+    <text x="94" y="103" font-size="12" fill="#facc15">sets · parts</text>
+    <text x="94" y="211" font-size="15" fill="#f8fafc">instructions</text>
+    <text x="94" y="231" font-size="12" fill="#f97316">PDF in color</text>
+    <text x="297" y="147" font-size="15" fill="#f8fafc">brickstock</text>
+    <text x="297" y="167" font-size="12" fill="#94a3b8">sets · places</text>
+    <text x="500" y="83" font-size="15" fill="#f8fafc">Pick a Brick</text>
+    <text x="500" y="103" font-size="12" fill="#34d399">CSV lists</text>
+    <text x="500" y="211" font-size="15" fill="#f8fafc">BrickLink</text>
+    <text x="500" y="231" font-size="12" fill="#a78bfa">wanted list</text>
   </g>
-  <text x="300" y="130" fill="#e8ebf0" font-family="system-ui, sans-serif" font-size="72" font-weight="700">Brickstock</text>
-  <text x="302" y="180" fill="#a3adbb" font-family="system-ui, sans-serif" font-size="28">Which sets do we own, and where are they?</text>
+
+  <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+    <text x="630" y="135" font-size="48" font-weight="700" fill="#f8fafc">brickstock</text>
+    <text x="632" y="178" font-size="20" fill="#a3bbd0">Family inventory of sets, instructions and missing parts</text>
+    <text x="632" y="208" font-size="16" fill="#94a3b8">Go · SQLite · one container · works offline</text>
+  </g>
 </svg>

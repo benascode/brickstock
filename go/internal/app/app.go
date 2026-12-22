@@ -1,5 +1,6 @@
-// Brickstock keeps an inventory of a family's brick sets.
-package main
+// Package app is the brickstock web app: inventory, instructions, parts and
+// orders on top of one SQLite database.
+package app
 
 import (
 	"context"
@@ -11,17 +12,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 )
-
-func main() {
-	if err := run(); err != nil {
-		slog.Error("brickstock stopped", "error", err)
-		os.Exit(1)
-	}
-}
 
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {
@@ -30,10 +25,15 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-func run() error {
+// Run reads the flags and serves the app until it is told to stop.
+func Run() error {
 	addr := flag.String("addr", env("BRICKSTOCK_ADDR", "127.0.0.1:8080"), "address to listen on")
 	data := flag.String("data", env("BRICKSTOCK_DATA", "data"), "folder for the database and files")
-	https := flag.Bool("https", env("BRICKSTOCK_HTTPS", "false") == "true", "the app is served over HTTPS by a proxy: send cookies over HTTPS only")
+	secure, err := strconv.ParseBool(env("BRICKSTOCK_HTTPS", "false"))
+	if err != nil {
+		return fmt.Errorf("BRICKSTOCK_HTTPS must be true or false: %w", err)
+	}
+	https := flag.Bool("https", secure, "the app is served over HTTPS by a proxy: send cookies over HTTPS only")
 	health := flag.Bool("health", false, "check a running instance and exit")
 	backup := flag.Bool("backup", false, "write a backup to standard output and exit")
 	restoring := flag.Bool("restore", false, "read a backup from standard input into an empty data folder and exit")
@@ -87,6 +87,7 @@ func run() error {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       time.Minute,
+		WriteTimeout:      2 * time.Minute, // see allowSlow
 		IdleTimeout:       2 * time.Minute,
 	}
 	failed := make(chan error, 1)

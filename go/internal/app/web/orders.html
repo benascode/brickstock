@@ -2,7 +2,7 @@
 <p><a href="/order">Neue Bestellung</a></p>
 <ul class="rows">
   {{range .Data}}<li><a href="{{.URL}}"><strong>{{supplier .Supplier}}, {{date .CreatedAt}}</strong>
-    <span>{{.Pieces}} Teile{{if .Open}}, <span class="warn">{{.Open}} unterwegs</span>{{else}}, alles angekommen{{end}}</span></a></li>
+    <span>{{if not .Pieces}}Leer{{else}}{{.Pieces}} Teile{{if .Open}}, <span class="warn">{{.Open}} unterwegs</span>{{else}}, alles angekommen{{end}}{{end}}</span></a></li>
   {{else}}<li class="item">Noch keine Bestellungen.</li>{{end}}
 </ul>
 {{end}}

@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -145,10 +145,14 @@ func (s *Store) ResetCount(ctx context.Context, setID int64) error {
 	return err
 }
 
-// setsWithoutParts returns the numbers of sets whose part list is missing.
+// setsWithoutParts returns the numbers of sets whose part list is missing. A
+// list that was not in the catalog is looked for again after each update.
 func (s *Store) setsWithoutParts(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT set_num FROM sets
-		WHERE set_num NOT IN (SELECT set_num FROM part_imports)`)
+		WHERE set_num NOT IN (SELECT set_num FROM part_imports) OR (
+			set_num NOT IN (SELECT set_num FROM set_parts)
+			AND (SELECT imported_at FROM part_imports i WHERE i.set_num = sets.set_num)
+				< (SELECT unixepoch(value) FROM meta WHERE key = 'catalog_updated_at'))`)
 	return collect(rows, err, func(r *sql.Rows, n *string) error { return r.Scan(n) })
 }
 
@@ -186,7 +190,7 @@ func (c *Catalog) ImportParts(ctx context.Context) error {
 		version int
 	}
 	first := map[string]inventory{}
-	err = c.readCSV("inventories", []string{"id", "version", "set_num"}, func(r []string) error {
+	err = c.readCSV("inventories", func(r []string) error {
 		if lists[r[2]] == nil && !strings.HasPrefix(r[2], "fig-") {
 			return nil
 		}
@@ -213,7 +217,7 @@ func (c *Catalog) ImportParts(ctx context.Context) error {
 		}
 	}
 	figInventories := map[string][]use{}
-	err = c.readCSV("inventory_minifigs", []string{"inventory_id", "fig_num", "quantity"}, func(r []string) error {
+	err = c.readCSV("inventory_minifigs", func(r []string) error {
 		for _, u := range uses[r[0]] {
 			quantity, err := strconv.Atoi(r[2])
 			if err != nil {
@@ -232,8 +236,7 @@ func (c *Catalog) ImportParts(ctx context.Context) error {
 		uses[id] = append(uses[id], u...)
 	}
 
-	columns := []string{"inventory_id", "part_num", "color_id", "quantity", "is_spare", "img_url"}
-	err = c.readCSV("inventory_parts", columns, func(r []string) error {
+	err = c.readCSV("inventory_parts", func(r []string) error {
 		if r[4] == "True" {
 			return nil
 		}
@@ -278,19 +281,19 @@ func (c *Catalog) namePartLists(lists map[string]*partList) error {
 		}
 	}
 	return errors.Join(
-		c.readCSV("parts", []string{"part_num", "name"}, func(r []string) error {
+		c.readCSV("parts", func(r []string) error {
 			for _, p := range parts[r[0]] {
 				p.Name = r[1]
 			}
 			return nil
 		}),
-		c.readCSV("colors", []string{"id", "name", "rgb"}, func(r []string) error {
+		c.readCSV("colors", func(r []string) error {
 			for _, p := range colors[r[0]] {
 				p.Color, p.RGB = r[1], r[2]
 			}
 			return nil
 		}),
-		c.readCSV("minifigs", []string{"fig_num", "name", "img_url"}, func(r []string) error {
+		c.readCSV("minifigs", func(r []string) error {
 			for _, f := range figs[r[0]] {
 				f.Name, f.ImgURL = r[1], r[2]
 			}
@@ -302,6 +305,10 @@ func (c *Catalog) namePartLists(lists map[string]*partList) error {
 func (s *Store) savePartLists(ctx context.Context, lists map[string]*partList) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		for setNum, l := range lists {
+			// An earlier import may have found minifigures but no parts.
+			if _, err := tx.ExecContext(ctx, "DELETE FROM set_figs WHERE set_num = ?", setNum); err != nil {
+				return err
+			}
 			for _, f := range l.figs {
 				if _, err := tx.ExecContext(ctx, `INSERT INTO set_figs (set_num, fig_num, name, img_url, quantity)
 					VALUES (?, ?, ?, ?, ?)`, setNum, f.Num, f.Name, f.ImgURL, f.Quantity); err != nil {
@@ -316,7 +323,8 @@ func (s *Store) savePartLists(ctx context.Context, lists map[string]*partList) e
 					return fmt.Errorf("set %s part %s: %w", setNum, k.part, err)
 				}
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO part_imports (set_num, imported_at) VALUES (?, ?)",
+			if _, err := tx.ExecContext(ctx, `INSERT INTO part_imports (set_num, imported_at) VALUES (?, ?)
+				ON CONFLICT (set_num) DO UPDATE SET imported_at = excluded.imported_at`,
 				setNum, time.Now().Unix()); err != nil {
 				return err
 			}

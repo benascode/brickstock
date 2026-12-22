@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -408,6 +408,9 @@ func (s *server) showInstruction(w http.ResponseWriter, r *http.Request, _ *User
 		return err
 	}
 	defer f.Close()
+	if err := allowSlow(w); err != nil {
+		return err
+	}
 	// The page policy would block the PDF viewer of some browsers.
 	w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "application/pdf")
@@ -449,8 +452,7 @@ func (s *server) uploadInstruction(w http.ResponseWriter, r *http.Request, _ *Us
 	if err != nil {
 		return err
 	}
-	// Large files take longer than the timeout for normal requests.
-	if err := http.NewResponseController(w).SetReadDeadline(time.Now().Add(30 * time.Minute)); err != nil {
+	if err := allowSlow(w); err != nil {
 		return err
 	}
 	form, err := r.MultipartReader()

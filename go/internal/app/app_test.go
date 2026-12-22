@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"archive/tar"
@@ -74,6 +74,11 @@ func newApp(t *testing.T) *app {
 		_, _ = io.WriteString(zw, "id,name,parent_id\n1,Technic,\n")
 		_ = zw.Close()
 		_, _ = w.Write(buf.Bytes()[:buf.Len()-6])
+	})
+	mux.HandleFunc("/changed/", func(w http.ResponseWriter, _ *http.Request) {
+		zw := gzip.NewWriter(w)
+		_, _ = io.WriteString(zw, "number,title\n1,Technic\n")
+		_ = zw.Close()
 	})
 	mux.Handle("/moved.png", http.RedirectHandler("http://localhost:1/x.png", http.StatusFound))
 	mux.HandleFunc("/100.png", func(w http.ResponseWriter, _ *http.Request) {
@@ -336,6 +341,23 @@ func TestCrossOrigin(t *testing.T) {
 	}
 }
 
+func TestCheckCSV(t *testing.T) {
+	for content, want := range map[string]string{
+		"id,version,set_num\n1,1,100-1\n": "",
+		"id,version,set_num\n1,x,100-1\n": "invalid syntax",
+		"id,version,set_num\n":            "no entries",
+	} {
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = io.WriteString(zw, content)
+		_ = zw.Close()
+		err := checkCSV("inventories", buf.Bytes())
+		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+			t.Errorf("%q: %v, want %q", content, err, want)
+		}
+	}
+}
+
 func TestCatalogUpdate(t *testing.T) {
 	a := newApp(t)
 	if err := a.catalog.Update(t.Context()); !errors.Is(err, errTooSoon) {
@@ -354,6 +376,10 @@ func TestCatalogUpdate(t *testing.T) {
 	a.catalog.baseURL = good + "missing/"
 	if err := a.catalog.Update(t.Context()); err == nil {
 		t.Error("an update without files must fail")
+	}
+	a.catalog.baseURL = good + "changed/"
+	if err := a.catalog.Update(t.Context()); err == nil || !strings.Contains(err.Error(), "column id is missing") {
+		t.Errorf("unknown format: %v", err)
 	}
 	if !isFile(csvPath(a.catalog.files, "sets")) {
 		t.Error("a failed update must keep the old files")
@@ -588,6 +614,37 @@ func TestReusedNumber(t *testing.T) {
 	}
 	if v, err := a.store.Set(t.Context(), id); err != nil || v.HasInstructions {
 		t.Errorf("set %+v, %v, want no instructions", v, err)
+	}
+}
+
+// A part list that appears in the catalog later is found after an update.
+func TestLatePartList(t *testing.T) {
+	a := newApp(t)
+	b := a.admin(t)
+	b.do(200, "POST", "/add/300-1", "condition", "built")
+	missing := func() int {
+		n, err := a.store.setsWithoutParts(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(n)
+	}
+	for range 2 {
+		if err := a.catalog.ImportParts(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := a.store.db.Exec("INSERT INTO set_figs VALUES ('300-1', 'fig-1', 'Driver', '', 1)"); err != nil {
+			t.Fatal(err)
+		}
+		if missing() != 0 {
+			t.Error("an empty list must wait for the next update")
+		}
+		if _, err := a.store.db.Exec("UPDATE part_imports SET imported_at = imported_at - 60"); err != nil {
+			t.Fatal(err)
+		}
+		if missing() != 1 {
+			t.Error("an update must search again")
+		}
 	}
 }
 

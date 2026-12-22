@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -93,13 +93,17 @@ var dummyHash = sync.OnceValue(func() string { return hashPassword(rand.Text()) 
 // throttle locks a name for a while after too many wrong passwords.
 type throttle struct {
 	mu    sync.Mutex
-	names map[string]failures
+	names map[[sha256.Size]byte]failures
 }
 
 type failures struct {
 	count int
 	last  time.Time
 }
+
+// throttleKey has a fixed size: the name itself would keep the whole form of
+// the request in memory.
+func throttleKey(name string) [sha256.Size]byte { return sha256.Sum256([]byte(nameKey(name))) }
 
 // attempt reports whether a login may be tried. It counts as a failure until
 // success is called, so parallel attempts cannot get around the limit.
@@ -111,21 +115,21 @@ func (t *throttle) attempt(name string) bool {
 			delete(t.names, n)
 		}
 	}
-	f := t.names[nameKey(name)]
+	f := t.names[throttleKey(name)]
 	if f.count >= maxFailures {
 		return false
 	}
 	if t.names == nil {
-		t.names = map[string]failures{}
+		t.names = map[[sha256.Size]byte]failures{}
 	}
-	t.names[nameKey(name)] = failures{f.count + 1, time.Now()}
+	t.names[throttleKey(name)] = failures{f.count + 1, time.Now()}
 	return true
 }
 
 func (t *throttle) success(name string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.names, nameKey(name))
+	delete(t.names, throttleKey(name))
 }
 
 func tokenHash(token string) string {

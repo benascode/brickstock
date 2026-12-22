@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -265,7 +265,7 @@ func (s *Store) ForgetUnavailable(ctx context.Context) error {
 // several, the highest is the newest and most likely still sold.
 func (c *Catalog) Elements() (map[string]string, error) {
 	elements := map[string]string{}
-	err := c.readCSV("elements", []string{"element_id", "part_num", "color_id"}, func(r []string) error {
+	err := c.readCSV("elements", func(r []string) error {
 		key := r[1] + ":" + r[2]
 		if old := elements[key]; len(r[0]) > len(old) || len(r[0]) == len(old) && r[0] > old {
 			elements[key] = r[0]
