@@ -10,6 +10,7 @@
     <option value="">Alle Zustände</option>
     {{range .Data.Conditions}}<option value="{{.Value}}"{{if eq .Value $f.Condition}} selected{{end}}>{{.Label}}</option>{{end}}
   </select>
+  <label class="check"><input type="checkbox" name="instructions" value="missing"{{if $f.Incomplete}} checked{{end}}> ohne Anleitung</label>
   <button>Filtern</button>
 </form>
 {{if .Data.Sets}}
@@ -20,6 +21,7 @@
     <strong>{{.Name}}</strong>
     <span class="muted">{{.Number}} · {{.Year}}</span>
     <span>{{or .Location "Kein Standort"}} · {{condition .Condition}}</span>
+    {{if not .HasInstructions}}<span class="muted">Keine Anleitung</span>{{end}}
   </a></li>{{end}}
 </ul>
 {{else}}

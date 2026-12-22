@@ -3,16 +3,21 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"errors"
+	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -22,7 +27,8 @@ var testFiles = map[string]string{
 	"themes": "id,name,parent_id\n1,Technic,\n2,Racing,1\n",
 	"sets": "set_num,name,year,theme_id,num_parts,img_url\n" +
 		"100-1,\"Car, red\",1999,2,50,IMAGE/100.png\n" +
-		"1000-1,100% Crane,2001,1,900,\n",
+		"1000-1,100% Crane,2001,1,900,\n" +
+		"300-1,Old,1981,1,10,\n300-2,New,2000,1,20,\n",
 }
 
 type app struct {
@@ -61,7 +67,34 @@ func newApp(t *testing.T) *app {
 		t.Fatal(err)
 	}
 
-	s, err := newServer(store, catalog, false)
+	library := newLibrary(store, dir)
+	library.pageURL = source.URL + "/page/"
+	library.pdfURL = source.URL + "/pdf/"
+	library.delay = 0
+	mux.HandleFunc("/page/100", func(w http.ResponseWriter, _ *http.Request) {
+		for _, f := range []string{"false/1.pdf", "false/2.pdf", "true/100_DE_BI_x.pdf", "true/100_ZHCN_BI_x.pdf", "false/1.pdf"} {
+			kind, name, _ := strings.Cut(f, "/")
+			_, _ = fmt.Fprintf(w, `{"isAdditionalInfoBooklet":%s,"pdf":{"pdfUrl":"%s/pdf/%s"}}`, kind, source.URL, name)
+		}
+		_, _ = io.WriteString(w, `{"isAdditionalInfoBooklet":false,"pdf":{"pdfUrl":"https://evil.example/pdf/3.pdf"}}`)
+	})
+	mux.HandleFunc("/page/200", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `"isAdditionalInfoBooklet":true,"pdf":null "isAdditionalInfoBooklet":false,"pdfUrl":"%[1]s/pdf/broken.pdf"
+			"isAdditionalInfoBooklet":false,"pdfUrl":"%[1]s/pdf/good.pdf"`, source.URL)
+	})
+	mux.HandleFunc("/page/300", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `"setNumber":"300","year":"2000","isAdditionalInfoBooklet":true,"pdfUrl":"%s/pdf/300_DE_BI_x.pdf"`, source.URL)
+	})
+	mux.HandleFunc("/page/1000", func(http.ResponseWriter, *http.Request) {})
+	mux.HandleFunc("/pdf/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/pdf/broken.pdf" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, "%PDF-1.7 "+r.URL.Path) //nolint:gosec // G705: test server
+	})
+
+	s, err := newServer(store, catalog, library, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,14 +230,15 @@ func TestRoles(t *testing.T) {
 
 	viewer.do(200, "GET", "/sets/1")
 	editor.do(200, "POST", "/sets/1", "condition", "sealed")
-	for _, p := range []string{"/add/100-1", "/sets/1", "/sets/1/delete", "/locations", "/locations/1", "/locations/1/delete"} {
+	for _, p := range []string{"/add/100-1", "/sets/1", "/sets/1/delete", "/locations", "/locations/1", "/locations/1/delete",
+		"/sets/1/instructions/search", "/sets/1/instructions/upload", "/sets/1/instructions/1/delete"} {
 		viewer.do(403, "POST", p, "condition", "built", "name", "x")
 	}
 	for _, p := range []string{"/admin/catalog", "/admin/users", "/admin/users/1/role", "/admin/users/1/password", "/admin/users/1/delete"} {
 		viewer.do(403, "POST", p)
 		editor.do(403, "POST", p)
 	}
-	for _, p := range []string{"/", "/sets/1", "/images/100-1", "/locations", "/admin", "/account"} {
+	for _, p := range []string{"/", "/sets/1", "/images/100-1", "/instructions/1", "/locations", "/admin", "/account"} {
 		mustContain(t, guest.do(200, "GET", p), `autocomplete="current-password"`)
 	}
 
@@ -330,5 +364,201 @@ func TestReopen(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(a.dir + "/brickstock.db"); bytes.Contains(data, []byte(testPassword)) {
 		t.Error("the password is stored in plain text")
+	}
+}
+
+func (b *browser) upload(want int, path, name, content string) string {
+	b.t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, err := mw.CreateFormFile("file", name)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	_, _ = io.WriteString(part, content)
+	_ = mw.Close()
+	res, err := b.c.Post(b.url+path, mw.FormDataContentType(), &body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	page, _ := io.ReadAll(res.Body)
+	if res.StatusCode != want {
+		b.t.Fatalf("upload %s: status %d, want %d\n%s", name, res.StatusCode, want, page)
+	}
+	return string(page)
+}
+
+func (a *app) files(t *testing.T) int {
+	t.Helper()
+	files, err := os.ReadDir(filepath.Join(a.dir, "instructions"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return len(files)
+}
+
+func TestInstructions(t *testing.T) {
+	a := newApp(t)
+	b := a.admin(t)
+	b.do(200, "POST", "/add/100-1", "condition", "built")
+	b.do(200, "POST", "/add/1000-1", "condition", "built")
+	mustContain(t, b.do(200, "GET", "/sets/1"), "gerade bei LEGO gesucht")
+
+	for _, want := range []struct{ setNum, state string }{{"1000-1", searchNone}, {"100-1", searchDone}, {"", ""}} {
+		next, err := a.store.nextInstructionSearch(t.Context())
+		if err != nil || next != want.setNum {
+			t.Fatalf("next search %q, %v, want %q", next, err, want.setNum)
+		}
+		if next == "" {
+			break
+		}
+		state, err := a.library.Search(t.Context(), next)
+		if err != nil || state != want.state {
+			t.Fatalf("%s: state %q, %v", next, state, err)
+		}
+		if err := a.store.setInstructionSearch(t.Context(), next, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustContain(t, b.do(200, "GET", "/sets/1"), "Bauanleitung 1", "Bauanleitung 2", "Zusatzheft DE")
+	mustContain(t, b.do(200, "GET", "/sets/2"), "Bei LEGO wurde für dieses Set keine Anleitung gefunden")
+	mustContain(t, b.do(200, "GET", "/?instructions=missing"), "1 Set,", "100% Crane")
+	mustContain(t, b.do(200, "GET", "/instructions/2"), "%PDF-1.7 /pdf/2.pdf")
+	if n := a.files(t); n != 3 {
+		t.Errorf("%d files, want 3", n)
+	}
+
+	// Searching again restores deleted files only.
+	b.do(404, "POST", "/sets/2/instructions/1/delete")
+	b.do(200, "POST", "/sets/1/instructions/1/delete")
+	b.do(404, "GET", "/instructions/1")
+	mustContain(t, b.do(200, "POST", "/sets/1/instructions/search"), "gerade bei LEGO gesucht")
+	if state, err := a.library.Search(t.Context(), "100-1"); state != searchDone || err != nil {
+		t.Errorf("state %q, %v", state, err)
+	}
+	if n := a.files(t); n != 3 {
+		t.Errorf("%d files, want 3", n)
+	}
+
+	b.upload(400, "/sets/2/instructions/upload", "photo.jpg", "no pdf")
+	b.upload(400, "/sets/2/instructions/upload", "empty.pdf", "")
+	mustContain(t, b.upload(200, "/sets/2/instructions/upload", "Mein <Scan>.pdf", "%PDF-1.4 "+strings.Repeat("x", 100<<10)),
+		"Mein &lt;Scan&gt;", "0,1 MB", "selbst hochgeladen")
+	if n := a.files(t); n != 4 {
+		t.Errorf("%d files, want 4", n)
+	}
+
+	// The instructions outlive the set.
+	b.do(200, "POST", "/sets/1/delete")
+	mustContain(t, b.do(200, "POST", "/add/100-1", "condition", "built"), "Bauanleitung 2")
+}
+
+func TestInstructionFailures(t *testing.T) {
+	a := newApp(t)
+	good := a.library.pdfURL
+	if state, err := a.library.Search(t.Context(), "404-1"); state != searchFailed || err == nil {
+		t.Errorf("missing page: state %q, %v", state, err)
+	}
+	if links, found := findLinks([]byte(`<a href="`+good+`9.pdf">`), good); found != 0 {
+		t.Errorf("links %v", links)
+	}
+	// One broken file does not stop the others.
+	if state, err := a.library.Search(t.Context(), "200-1"); state != searchFailed || err == nil {
+		t.Errorf("broken file: state %q, %v", state, err)
+	}
+	list, err := a.store.Instructions(t.Context(), "200-1")
+	if err != nil || len(list) != 1 || list[0].Title != "Bauanleitung 2" {
+		t.Fatalf("instructions %v, %v", list, err)
+	}
+	// A lost file is loaded again.
+	if err := os.Remove(a.library.path(list[0])); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = a.library.Search(t.Context(), "200-1")
+	if list, _ = a.store.Instructions(t.Context(), "200-1"); len(list) != 1 || a.files(t) != 1 {
+		t.Fatalf("instructions %v after losing the file", list)
+	}
+	if err := a.library.Delete(t.Context(), list[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	// An aborted transfer leaves nothing behind.
+	broken := io.MultiReader(strings.NewReader("%PDF-1.7 abc"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	if err := a.library.Add(t.Context(), Instruction{SetNum: "100-1", Title: "x"}, broken); err == nil {
+		t.Error("an incomplete file must fail")
+	}
+	if n := a.files(t); n != 0 {
+		t.Errorf("%d files, want 0", n)
+	}
+}
+
+func TestInstructionWorker(t *testing.T) {
+	a := newApp(t)
+	b := a.admin(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan struct{})
+	go func() { a.library.Run(ctx); close(stopped) }()
+	b.do(200, "POST", "/add/100-1", "condition", "built") // wakes the worker
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if state, _ := a.store.InstructionSearch(t.Context(), "100-1"); state == searchDone {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the worker did not finish the search")
+		}
+	}
+	cancel()
+	<-stopped
+	if n := a.files(t); n != 3 {
+		t.Errorf("%d files, want 3", n)
+	}
+}
+
+// Guests must be turned away before the server reads their upload.
+func TestUploadWithoutLogin(t *testing.T) {
+	a := newApp(t)
+	a.admin(t)
+	req := httptest.NewRequest(http.MethodPost, "/sets/1/instructions/upload", nil)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Body = readCheck{t}
+	rec := httptest.NewRecorder()
+	a.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Errorf("status %d, want a redirect to the login", rec.Code)
+	}
+}
+
+type readCheck struct{ t *testing.T }
+
+func (r readCheck) Read([]byte) (int, error) {
+	r.t.Error("the body was read")
+	return 0, io.EOF
+}
+
+func (readCheck) Close() error { return nil }
+
+func TestReusedNumber(t *testing.T) {
+	a := newApp(t)
+	// Set 300 of 2000 is on the page, set 300 of 1981 is not.
+	for setNum, want := range map[string]string{"300-1": searchNone, "300-2": searchDone} {
+		if state, err := a.library.Search(t.Context(), setNum); state != want || err != nil {
+			t.Errorf("%s: state %q, %v, want %q", setNum, state, err, want)
+		}
+	}
+	if n := a.files(t); n != 1 {
+		t.Errorf("%d files, want 1", n)
+	}
+	// An extra booklet alone does not show how to build the set.
+	c, err := a.store.CatalogSet(t.Context(), "300-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := a.store.AddSet(t.Context(), Set{CatalogSet: c, Condition: "built"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := a.store.Set(t.Context(), id); err != nil || v.HasInstructions {
+		t.Errorf("set %+v, %v, want no instructions", v, err)
 	}
 }

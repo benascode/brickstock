@@ -31,18 +31,21 @@ The user interface is in German.
   picture come from a local copy of the public catalog.
 - Own the same set more than once, each with its own location, condition and
   notes.
+- Building instructions are downloaded from the manufacturer once and then stay
+  on your disk, even if they disappear from the internet. Scans of old ones can
+  be uploaded as PDF.
 - Create, rename and delete locations freely. The sets of a deleted location
   move to another one.
-- Search and filter by text, location and condition.
+- Search and filter by text, location, condition and missing instructions.
 - Accounts for the family: children look, adults edit, admins manage accounts.
-- Works offline. Only catalog updates and new pictures need internet access.
+- Works offline. Only catalog updates, new pictures and new instructions
+  need internet access.
 
 ## Roadmap
 
-1. Building instructions, stored locally as PDF
-2. Parts and minifigures per set, list of missing parts
-3. One order for the missing parts of several sets
-4. Backup and restore
+1. Parts and minifigures per set, list of missing parts
+2. One order for the missing parts of several sets
+3. Backup and restore
 
 ## Quick start
 
@@ -67,8 +70,14 @@ Settings for `compose.yml`, for example in a file named `.env`:
 
 ## Operations
 
-All data is in the volume `data`: the SQLite database and the pictures. Use a
-local disk, SQLite does not work reliably on network shares.
+All data is in the volume `data`: the SQLite database, the pictures and the
+instructions. Large sets have several hundred megabytes of them. Use a local
+disk, SQLite does not work reliably on network shares.
+
+Instructions are fetched one file at a time and only for sets in the
+inventory. They are copyrighted and meant for private use: do not make them
+public. Removing a set keeps its instructions, delete them on its page first if
+you do not need them.
 
 The catalog is updated once a week. An admin can do it earlier, but not more
 than once a day.
@@ -87,7 +96,7 @@ than once a day.
 ## Development
 
 ```sh
-go test -race ./...
+go test -race -timeout 60s ./...
 go run .
 ```
 

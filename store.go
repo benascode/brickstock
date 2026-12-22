@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -64,6 +65,25 @@ CREATE TABLE sets (
 ) STRICT;
 CREATE INDEX sets_num ON sets (set_num);
 CREATE INDEX sets_location ON sets (location_id);
+`, `
+-- Instructions belong to the set number: all copies of a set share them, and
+-- they stay when the last copy leaves the inventory.
+CREATE TABLE instructions (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	set_num    TEXT NOT NULL,
+	title      TEXT NOT NULL,
+	extra      INTEGER NOT NULL, -- 1: a booklet that does not show how to build the set
+	source_url TEXT NOT NULL,
+	file       TEXT NOT NULL,
+	size       INTEGER NOT NULL
+) STRICT;
+CREATE INDEX instructions_set ON instructions (set_num);
+CREATE UNIQUE INDEX instructions_source ON instructions (set_num, source_url) WHERE source_url <> '';
+CREATE TABLE instruction_searches (
+	set_num    TEXT PRIMARY KEY,
+	state      TEXT NOT NULL CHECK (state IN ('pending', 'done', 'none', 'failed')),
+	checked_at INTEGER NOT NULL
+) STRICT;
 `}
 
 var (
@@ -241,13 +261,17 @@ func (c CatalogSet) Number() string { return strings.TrimSuffix(c.SetNum, "-1") 
 // Set is a physical set in the inventory.
 type Set struct {
 	CatalogSet
-	ID         int64
-	LocationID int64 // 0: no location
-	Location   string
-	Condition  string
-	Notes      string
-	AddedAt    time.Time
+	ID              int64
+	LocationID      int64 // 0: no location
+	Location        string
+	Condition       string
+	Notes           string
+	AddedAt         time.Time
+	HasInstructions bool
 }
+
+// URL returns the address of the page of the set.
+func (s Set) URL() string { return "/sets/" + strconv.FormatInt(s.ID, 10) }
 
 func contains(q string) string {
 	return "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + "%"
@@ -271,13 +295,14 @@ func (s *Store) CatalogSet(ctx context.Context, setNum string) (c CatalogSet, er
 }
 
 const selectSets = `SELECT s.id, s.set_num, s.name, s.year, s.theme, s.num_parts, s.img_url,
-	coalesce(s.location_id, 0), coalesce(l.name, ''), s.condition, s.notes, s.added_at
+	coalesce(s.location_id, 0), coalesce(l.name, ''), s.condition, s.notes, s.added_at,
+	EXISTS (SELECT 1 FROM instructions i WHERE i.set_num = s.set_num AND NOT i.extra)
 	FROM sets s LEFT JOIN locations l ON l.id = s.location_id `
 
 func scanSet(scan func(...any) error, v *Set) error {
 	var added int64
 	err := scan(&v.ID, &v.SetNum, &v.Name, &v.Year, &v.Theme, &v.NumParts, &v.ImgURL,
-		&v.LocationID, &v.Location, &v.Condition, &v.Notes, &added)
+		&v.LocationID, &v.Location, &v.Condition, &v.Notes, &added, &v.HasInstructions)
 	v.AddedAt = time.Unix(added, 0)
 	return err
 }
@@ -287,6 +312,7 @@ type Filter struct {
 	Query      string
 	LocationID int64 // -1: sets without a location
 	Condition  string
+	Incomplete bool // only sets without instructions
 }
 
 // Sets lists the inventory.
@@ -296,7 +322,8 @@ func (s *Store) Sets(ctx context.Context, f Filter) ([]Set, error) {
 			OR s.theme LIKE ?2 ESCAPE '\' OR s.notes LIKE ?2 ESCAPE '\')
 		AND (?3 = 0 OR s.location_id = ?3 OR (?3 = -1 AND s.location_id IS NULL))
 		AND (?4 = '' OR s.condition = ?4)
-		ORDER BY s.name COLLATE NOCASE, s.id`, f.Query, contains(f.Query), f.LocationID, f.Condition)
+		AND (NOT ?5 OR NOT EXISTS (SELECT 1 FROM instructions i WHERE i.set_num = s.set_num AND NOT i.extra))
+		ORDER BY s.name COLLATE NOCASE, s.id`, f.Query, contains(f.Query), f.LocationID, f.Condition, f.Incomplete)
 	return collect(rows, err, func(r *sql.Rows, v *Set) error { return scanSet(r.Scan, v) })
 }
 

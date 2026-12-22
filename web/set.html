@@ -10,7 +10,7 @@
   </form>
   <details><summary>Set entfernen</summary>
     <form method="post" action="/sets/{{$s.ID}}/delete">
-      <p>Das Set wird aus dem Inventar gelöscht.</p>
+      <p>Das Set wird aus dem Inventar gelöscht. Seine Anleitungen bleiben gespeichert und sind wieder da, wenn du es neu erfasst.</p>
       <button class="danger">Endgültig entfernen</button>
     </form>
   </details>
@@ -24,4 +24,29 @@
   <p class="muted">Erfasst am {{date $s.AddedAt}}</p>
   </div>
 </div>
+<h2>Anleitungen</h2>
+{{if eq .Data.Search "pending"}}<p>Die Anleitungen werden gerade bei LEGO gesucht und geladen. Das kann einige Minuten dauern. <a href="{{$s.URL}}">Seite neu laden</a></p>
+{{else if eq .Data.Search "failed"}}<p class="error">Die Anleitungen konnten nicht vollständig geladen werden. Es wird später nochmals versucht.</p>
+{{else if not .Data.Instructions}}<p>{{if eq .Data.Search "none"}}Bei LEGO wurde für dieses Set keine Anleitung gefunden.{{else}}Keine Anleitung gespeichert.{{end}}{{if .User.CanEdit}} Lade einen Scan als PDF hoch.{{end}}</p>{{end}}
+<ul class="rows">
+  {{range .Data.Instructions}}<li class="item">
+    <a href="/instructions/{{.ID}}" target="_blank" rel="noopener"><strong>{{.Title}}</strong></a>
+    <span class="muted">PDF, {{.Megabytes}}{{if not .SourceURL}}, selbst hochgeladen{{end}}</span>
+    {{if $.User.CanEdit}}<details><summary>Löschen</summary>
+      <form method="post" action="{{$s.URL}}/instructions/{{.ID}}/delete">
+        <p>Die Datei wird vom Server gelöscht.</p>
+        <button class="danger">Endgültig löschen</button>
+      </form>
+    </details>{{end}}
+  </li>{{end}}
+</ul>
+{{if .User.CanEdit}}
+<form method="post" action="{{$s.URL}}/instructions/upload" enctype="multipart/form-data" class="filter">
+  <input type="file" name="file" accept="application/pdf,.pdf" required aria-label="PDF-Datei">
+  <button>PDF hochladen</button>
+</form>
+{{if ne .Data.Search "pending"}}<form method="post" action="{{$s.URL}}/instructions/search" class="filter">
+  <button class="secondary">Nochmals bei LEGO suchen</button>
+</form>{{end}}
+{{end}}
 {{end}}
