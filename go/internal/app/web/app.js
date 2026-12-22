@@ -9,6 +9,13 @@ let waiting = 0;
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (!form.matches(".count")) {
+    const failed = document.querySelector(".part .warn:not([hidden])");
+    if (failed && form.matches(".rest")) {
+      // The unsaved count would be stored as complete.
+      event.preventDefault();
+      failed.scrollIntoView({ block: "center" });
+      return;
+    }
     if (!waiting) return;
     // Do not mark parts as complete while their counts are on the way.
     event.preventDefault();

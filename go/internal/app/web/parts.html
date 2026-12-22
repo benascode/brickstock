@@ -25,7 +25,7 @@
 <section class="card fig">
   <div class="fighead"><span class="picture small"><img src="{{.PictureURL}}" alt="" loading="lazy"></span>
   <div><h2>{{if gt .Quantity 1}}{{.Quantity}}× {{end}}{{.Name}}</h2><p class="muted">Minifigur</p></div>
-  <form method="post" action="{{$d.Set.URL}}/figs/{{.Num}}"><input type="hidden" name="show" value="{{$d.Show}}"><button>Rest ist da</button></form></div>
+  <form method="post" action="{{$d.Set.URL}}/figs/{{.Num}}" class="rest"><input type="hidden" name="show" value="{{$d.Show}}"><button>Rest ist da</button></form></div>
   <ul class="parts">{{range .Parts}}{{template "part" (part $d.Set $d.Show .)}}{{end}}</ul>
 </section>
 {{end}}
@@ -34,7 +34,7 @@
 {{else if not $d.Figs}}<p>Keine Teile in dieser Ansicht.</p>{{end}}
 {{if .User.CanEdit}}
 <details><summary>Alles auf einmal</summary>
-  <form method="post" action="{{$d.Set.URL}}/count"><p>Schon gezählte Teile bleiben, wie sie sind.</p><button class="secondary">Alle offenen Teile sind da</button></form>
+  <form method="post" action="{{$d.Set.URL}}/count" class="rest"><p>Schon gezählte Teile bleiben, wie sie sind.</p><button class="secondary">Alle offenen Teile sind da</button></form>
   <form method="post" action="{{$d.Set.URL}}/reset"><button class="danger">Zählung löschen und neu beginnen</button></form>
 </details>
 {{end}}

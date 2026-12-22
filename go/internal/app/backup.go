@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"archive/tar"
@@ -235,6 +235,9 @@ func cleanBackups(dir string) error {
 }
 
 func (s *server) backup(w http.ResponseWriter, r *http.Request, _ *User) error {
+	if err := allowSlow(w); err != nil {
+		return err
+	}
 	attachment(w, "application/x-tar", "brickstock-"+time.Now().Format("2006-01-02")+".tar")
 	if err := s.store.Backup(r.Context(), s.data, w); err != nil {
 		if r.Context().Err() == nil {

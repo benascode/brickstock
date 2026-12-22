@@ -1,4 +1,4 @@
-package main
+package app
 
 // brickLinkColors maps the color names of the catalog to the color numbers of
 // BrickLink. Colors without an exact counterpart are left out.

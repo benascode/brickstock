@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"context"
@@ -184,8 +184,8 @@ func (s *Store) migrate(ctx context.Context) error {
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
 		}
-		if version > len(migrations) {
-			return fmt.Errorf("the database (version %d) was written by a newer brickstock", version)
+		if version < 0 || version > len(migrations) {
+			return fmt.Errorf("the database (version %d) is not from this or an older brickstock", version)
 		}
 		for _, m := range migrations[version:] {
 			if _, err := tx.ExecContext(ctx, m); err != nil {

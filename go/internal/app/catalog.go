@@ -1,4 +1,4 @@
-package main
+package app
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -130,7 +131,7 @@ func (c *Catalog) Update(ctx context.Context) error {
 	if err := c.refreshFiles(ctx); err != nil {
 		return err
 	}
-	err := c.readCSV("themes", []string{"id", "name", "parent_id"}, func(r []string) error {
+	err := c.readCSV("themes", func(r []string) error {
 		themes[r[0]] = [2]string{r[1], r[2]}
 		return nil
 	})
@@ -138,7 +139,7 @@ func (c *Catalog) Update(ctx context.Context) error {
 		return err
 	}
 	var sets []CatalogSet
-	err = c.readCSV("sets", []string{"set_num", "name", "year", "theme_id", "num_parts", "img_url"}, func(r []string) error {
+	err = c.readCSV("sets", func(r []string) error {
 		year, err1 := strconv.Atoi(r[2])
 		parts, err2 := strconv.Atoi(r[4])
 		if err := errors.Join(err1, err2); err != nil {
@@ -232,6 +233,20 @@ var catalogFiles = []string{
 	"themes", "sets", "inventories", "inventory_minifigs", "inventory_parts", "parts", "colors", "minifigs", "elements",
 }
 
+// catalogColumns are the columns the app reads, in the order readCSV passes
+// them on.
+var catalogColumns = map[string][]string{
+	"themes":             {"id", "name", "parent_id"},
+	"sets":               {"set_num", "name", "year", "theme_id", "num_parts", "img_url"},
+	"inventories":        {"id", "version", "set_num"},
+	"inventory_minifigs": {"inventory_id", "fig_num", "quantity"},
+	"inventory_parts":    {"inventory_id", "part_num", "color_id", "quantity", "is_spare", "img_url"},
+	"parts":              {"part_num", "name"},
+	"colors":             {"id", "name", "rgb"},
+	"minifigs":           {"fig_num", "name", "img_url"},
+	"elements":           {"element_id", "part_num", "color_id"},
+}
+
 func csvPath(dir, name string) string { return filepath.Join(dir, name+".csv.gz") }
 
 func isFile(path string) bool {
@@ -239,13 +254,25 @@ func isFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// checkGzip reads everything: the checksum is at the end.
-func checkGzip(data []byte) error {
-	zr, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return err
+// checkCSV makes sure that the app can use a file before it replaces the old
+// one. Reading everything also checks the checksum at the end.
+func checkCSV(name string, data []byte) error {
+	rows := 0
+	err := parseCSV(name, bytes.NewReader(data), func(r []string) error {
+		rows++
+		for i, column := range catalogColumns[name] {
+			switch column {
+			case "version", "year", "num_parts", "quantity":
+				if _, err := strconv.Atoi(r[i]); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	if err == nil && rows == 0 {
+		err = errors.New("no entries")
 	}
-	_, err = io.Copy(io.Discard, io.LimitReader(zr, maxCatalogFile))
 	return err
 }
 
@@ -266,17 +293,24 @@ func (c *Catalog) refreshFiles(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if err := checkGzip(data); err != nil {
+		if err := checkCSV(name, data); err != nil {
 			return fmt.Errorf("%s is damaged: %w", name, err)
 		}
 		if err := writeFile(path, data); err != nil {
 			return err
 		}
 	}
-	if err := os.RemoveAll(c.files); err != nil {
+	old := c.files + ".old"
+	if err := os.RemoveAll(old); err != nil {
 		return err
 	}
-	return os.Rename(staging, c.files)
+	if err := os.Rename(c.files, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(staging, c.files); err != nil {
+		return errors.Join(err, os.Rename(old, c.files))
+	}
+	return os.RemoveAll(old)
 }
 
 // completeFiles downloads the catalog files if an older version of the app has
@@ -292,14 +326,19 @@ func (c *Catalog) completeFiles(ctx context.Context) error {
 	return nil
 }
 
-// readCSV reads a catalog file and calls row with the wanted columns.
-func (c *Catalog) readCSV(name string, columns []string, row func([]string) error) error {
+// readCSV reads a catalog file and calls row with its catalogColumns.
+func (c *Catalog) readCSV(name string, row func([]string) error) error {
 	f, err := os.Open(csvPath(c.files, name))
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	zr, err := gzip.NewReader(f)
+	return parseCSV(name, f, row)
+}
+
+func parseCSV(name string, file io.Reader, row func([]string) error) error {
+	columns := catalogColumns[name]
+	zr, err := gzip.NewReader(file)
 	if err != nil {
 		return fmt.Errorf("%s: %w", name, err)
 	}

@@ -10,7 +10,7 @@
   </form>
   <details><summary>Set entfernen</summary>
     <form method="post" action="/sets/{{$s.ID}}/delete">
-      <p>Das Set wird aus dem Inventar gelöscht. Seine Anleitungen bleiben gespeichert und sind wieder da, wenn du es neu erfasst.</p>
+      <p>Das Set wird aus dem Inventar gelöscht. Seine Anleitungen bleiben gespeichert und sind wieder da, wenn du es neu erfasst. Seine Zählung wird gelöscht, und seine Teile verschwinden aus allen Bestellungen, auch wenn sie noch unterwegs sind.</p>
       <button class="danger">Endgültig entfernen</button>
     </form>
   </details>

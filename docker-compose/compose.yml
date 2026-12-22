@@ -1,6 +1,13 @@
+# brickstock on any Docker host:
+#   cd docker-compose
+#   docker compose up --build --detach
+name: brickstock
+
 services:
   brickstock:
-    build: .
+    build:
+      context: ../go
+      dockerfile: ../dockerfiles/Dockerfile
     image: brickstock
     restart: unless-stopped
     ports:
