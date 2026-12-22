@@ -1,0 +1,27 @@
+# HTTPS for a server on the internet:
+#   docker compose -f compose.yml -f compose.https.yml up --build --detach
+services:
+  brickstock:
+    ports: !reset [] # only through Caddy
+    environment:
+      BRICKSTOCK_HTTPS: "true"
+
+  caddy:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    command: caddy reverse-proxy --from ${BRICKSTOCK_DOMAIN:?set the domain name} --to brickstock:8080
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - certificates:/data
+    read_only: true
+    tmpfs:
+      - /config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  certificates:

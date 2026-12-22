@@ -25,14 +25,14 @@ var webFiles embed.FS
 const (
 	cookieName  = "brickstock_session"
 	searchLimit = 50
-	maxForm     = 64 << 10
+	maxForm     = 1 << 20
 )
 
 type option struct{ Value, Label string }
 
 var (
 	conditions = []option{{"built", "Gebaut"}, {"disassembled", "Zerlegt"}, {"sealed", "Originalverpackt"}}
-	roles      = []option{{roleViewer, "Kind (nur ansehen)"}, {roleEditor, "Erwachsen (erfassen)"}, {roleAdmin, "Admin (alles)"}}
+	roles      = []option{{roleViewer, "Kind (ansehen, Teile zählen)"}, {roleEditor, "Erwachsen (erfassen)"}, {roleAdmin, "Admin (alles)"}}
 )
 
 func label(options []option, value string) string {
@@ -58,6 +58,7 @@ type server struct {
 	store     *Store
 	catalog   *Catalog
 	library   *Library
+	data      string // folder of the database and files
 	https     bool
 	setupCode string // needed to create the first account
 	logins    throttle
@@ -65,10 +66,24 @@ type server struct {
 	pages     map[string]*template.Template
 }
 
-func newServer(store *Store, catalog *Catalog, library *Library, https bool) (*server, error) {
-	s := &server{store: store, catalog: catalog, library: library, https: https, setupCode: rand.Text()[:12], waiting: make(chan struct{}, 32), pages: map[string]*template.Template{}}
+func newServer(store *Store, catalog *Catalog, library *Library, data string, https bool) (*server, error) {
+	s := &server{store: store, catalog: catalog, library: library, data: data, https: https, setupCode: rand.Text()[:12], waiting: make(chan struct{}, 32), pages: map[string]*template.Template{}}
 	funcs := template.FuncMap{
 		"condition": func(v string) string { return label(conditions, v) },
+		"part": func(v Set, show string, p Part) any {
+			return struct {
+				Set  Set
+				Show string
+				Part Part
+			}{v, show, p}
+		},
+		"position": func(p Position, selectable bool) any {
+			return struct {
+				Position Position
+				Select   bool
+			}{p, selectable}
+		},
+		"supplier": func(v string) string { return label(suppliers, v) },
 		"sets": func(n int) string {
 			if n == 1 {
 				return "1 Set"
@@ -104,7 +119,7 @@ func (s *server) Handler() http.Handler {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 		}
 	})
-	for _, name := range []string{"style.css", "icon.svg"} {
+	for _, name := range []string{"style.css", "icon.svg", "app.js"} {
 		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-cache")
 			http.ServeFileFS(w, r, webFiles, "web/"+name)
@@ -122,6 +137,11 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("GET /sets/{id}", s.handle(anyone, s.showSet))
 	mux.Handle("GET /images/{num}", s.handle(anyone, s.image))
 	mux.Handle("GET /instructions/{id}", s.handle(anyone, s.showInstruction))
+	mux.Handle("GET /pictures/{key}", s.handle(anyone, s.picture))
+	mux.Handle("GET /missing", s.handle(anyone, s.listMissing))
+	mux.Handle("GET /sets/{id}/parts", s.handle(anyone, s.listParts))
+	mux.Handle("POST /sets/{id}/parts/{part}", s.handle(anyone, s.countPart))
+	mux.Handle("POST /sets/{id}/figs/{fig}", s.handle(anyone, s.countFig))
 	mux.Handle("GET /account", s.handle(anyone, s.accountForm))
 	mux.Handle("POST /account", s.handle(anyone, s.changePassword))
 
@@ -133,11 +153,24 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("POST /sets/{id}/instructions/search", s.handle((*User).CanEdit, s.searchInstructions))
 	mux.Handle("POST /sets/{id}/instructions/upload", s.handleUpload((*User).CanEdit, s.uploadInstruction))
 	mux.Handle("POST /sets/{id}/instructions/{instruction}/delete", s.handle((*User).CanEdit, s.deleteInstruction))
+	mux.Handle("POST /sets/{id}/count", s.handle((*User).CanEdit, s.countRest))
+	mux.Handle("POST /sets/{id}/reset", s.handle((*User).CanEdit, s.resetCount))
+	mux.Handle("GET /order", s.handle((*User).CanEdit, s.planOrder))
+	mux.Handle("POST /order/retry", s.handle((*User).CanEdit, s.forgetUnavailable))
+	mux.Handle("GET /orders", s.handle((*User).CanEdit, s.listOrders))
+	mux.Handle("POST /orders", s.handle((*User).CanEdit, s.addOrder))
+	mux.Handle("GET /orders/{id}", s.handle((*User).CanEdit, s.showOrder))
+	mux.Handle("GET /orders/{id}/lego/{list}", s.handle((*User).CanEdit, s.legoList))
+	mux.Handle("GET /orders/{id}/bricklink", s.handle((*User).CanEdit, s.brickLinkList))
+	mux.Handle("POST /orders/{id}/items", s.handle((*User).CanEdit, s.updateOrder))
+	mux.Handle("POST /orders/{id}/unavailable", s.handleUpload((*User).CanEdit, s.readUnavailable))
+	mux.Handle("POST /orders/{id}/delete", s.handle((*User).CanEdit, s.deleteOrder))
 	mux.Handle("GET /locations", s.handle((*User).CanEdit, s.listLocations))
 	mux.Handle("POST /locations", s.handle((*User).CanEdit, s.addLocation))
 	mux.Handle("POST /locations/{id}", s.handle((*User).CanEdit, s.renameLocation))
 	mux.Handle("POST /locations/{id}/delete", s.handle((*User).CanEdit, s.deleteLocation))
 
+	mux.Handle("GET /admin/backup", s.handle((*User).IsAdmin, s.backup))
 	mux.Handle("GET /admin", s.handle((*User).IsAdmin, s.admin))
 	mux.Handle("POST /admin/catalog", s.handle((*User).IsAdmin, s.updateCatalog))
 	mux.Handle("POST /admin/users", s.handle((*User).IsAdmin, s.addUser))
@@ -169,7 +202,7 @@ func (s *server) handleUpload(allowed func(*User) bool, h handler) http.Handler 
 func (s *server) wrap(allowed func(*User) bool, h handler, prepare func(http.ResponseWriter, *http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		head := w.Header()
-		head.Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		head.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
 		head.Set("X-Content-Type-Options", "nosniff")
 		head.Set("Referrer-Policy", "same-origin")
 		head.Set("Cache-Control", "no-store")
@@ -563,6 +596,7 @@ func (s *server) listSets(w http.ResponseWriter, r *http.Request, u *User) error
 	d := listData{Conditions: conditions, Filter: Filter{
 		Query: query, LocationID: location, Condition: r.FormValue("condition"),
 		Incomplete: r.FormValue("instructions") == "missing",
+		Missing:    r.FormValue("parts") == "missing",
 	}}
 	if d.Sets, err = s.store.Sets(r.Context(), d.Filter); err != nil {
 		return err
@@ -582,6 +616,7 @@ type setData struct {
 	Conditions   []option
 	Instructions []Instruction
 	Search       string
+	Progress     Progress
 }
 
 func (s *server) showSet(w http.ResponseWriter, r *http.Request, u *User) error {
@@ -598,6 +633,9 @@ func (s *server) showSet(w http.ResponseWriter, r *http.Request, u *User) error 
 		return err
 	}
 	if d.Search, err = s.store.InstructionSearch(r.Context(), v.SetNum); err != nil {
+		return err
+	}
+	if d.Progress, err = s.progress(r.Context(), v.ID); err != nil {
 		return err
 	}
 	return s.render(w, u, http.StatusOK, "set", v.Name, d)
@@ -680,6 +718,7 @@ func (s *server) addSet(w http.ResponseWriter, r *http.Request, _ *User) error {
 		return locationGone(err)
 	}
 	s.library.Wake()
+	s.catalog.Wake()
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	if err := s.catalog.FetchImage(ctx, c); err != nil {
@@ -719,7 +758,11 @@ func (s *server) image(w http.ResponseWriter, r *http.Request, _ *User) error {
 	if path == "" {
 		return errNotFound
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // G304: ImagePath checks the number
+	return serveImage(w, path)
+}
+
+func serveImage(w http.ResponseWriter, path string) error {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the callers check the name
 	if errors.Is(err, fs.ErrNotExist) {
 		return errNotFound
 	}

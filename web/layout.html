@@ -6,13 +6,14 @@
 <title>{{.Title}} – Brickstock</title>
 <link rel="icon" href="/icon.svg">
 <link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
 </head>
 <body>
 <header>
   <a class="brand" href="/">Brickstock</a>
   {{with .User}}<nav>
-    <a href="/">Sets</a>
-    {{if .CanEdit}}<a href="/add">Erfassen</a> <a href="/locations">Standorte</a>{{end}}
+    <a href="/">Sets</a> <a href="/missing">Fehlende Teile</a>
+    {{if .CanEdit}}<a href="/add">Erfassen</a> <a href="/orders">Bestellungen</a> <a href="/locations">Standorte</a>{{end}}
     {{if .IsAdmin}}<a href="/admin">Verwaltung</a>{{end}}
     <a href="/account">{{.Name}}</a>
     <form method="post" action="/logout"><button class="link">Abmelden</button></form>
@@ -45,3 +46,20 @@
 {{define "facts"}}
 <p class="muted">{{.Number}} · {{.Year}} · {{.Theme}} · {{.NumParts}} Teile</p>
 {{end}}
+
+{{define "progress"}}
+<p id="progress"><span data-progress="counted">{{.Counted}}</span> von <span data-progress="total">{{.Total}}</span> Teilen gezählt, <strong><span data-progress="missing">{{.Missing}}</span> fehlen</strong></p>
+{{end}}
+
+{{define "positions"}}<ul class="parts">{{range .}}{{template "position" (position . false)}}{{end}}</ul>{{end}}
+
+{{define "position"}}{{$p := .Position}}
+<li class="part">
+  <span class="picture small"><img src="{{$p.PictureURL}}" alt="" loading="lazy"></span>
+  <div>{{if .Select}}<label class="check"><input type="checkbox" name="position" value="{{$p.Key}}"> <strong>{{$p.Quantity}}× {{$p.Name}}</strong></label>
+  {{else}}<strong>{{$p.Quantity}}× {{$p.Name}}</strong>{{end}}
+  <p class="muted">{{template "swatch" $p.RGB}}{{$p.Color}} · {{$p.PartNum}}{{with $p.Element}} · LEGO {{.}}{{end}}</p>
+  <p class="muted">{{range $i, $s := $p.Sets}}{{if $i}}, {{end}}{{$s}}{{end}}</p></div>
+</li>{{end}}
+
+{{define "swatch"}}{{if .}}<svg class="swatch" viewBox="0 0 1 1" aria-hidden="true"><path fill="#{{.}}" d="M0 0h1v1H0z"/></svg> {{end}}{{end}}

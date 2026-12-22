@@ -30,4 +30,7 @@
 <p>{{if $d.CatalogUpdated.IsZero}}Noch nicht geladen.{{else}}Stand: {{date $d.CatalogUpdated}}. Er wird jede Woche automatisch aktualisiert.{{end}}
 Daten: <a href="https://rebrickable.com/" rel="noreferrer">Rebrickable</a></p>
 <form method="post" action="/admin/catalog"><button class="secondary">Jetzt aktualisieren</button></form>
+<h2>Backup</h2>
+<p>Enthält alles: Datenbank mit Konten, Bilder und Anleitungen. Bewahre die Datei sicher und auf einem anderen Gerät auf.</p>
+<p><a href="/admin/backup" download>Backup herunterladen</a></p>
 {{end}}

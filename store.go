@@ -84,6 +84,61 @@ CREATE TABLE instruction_searches (
 	state      TEXT NOT NULL CHECK (state IN ('pending', 'done', 'none', 'failed')),
 	checked_at INTEGER NOT NULL
 ) STRICT;
+`, `
+-- Part lists belong to the set number, counts to the physical set.
+CREATE TABLE part_imports (set_num TEXT PRIMARY KEY, imported_at INTEGER NOT NULL) STRICT;
+CREATE TABLE set_figs (
+	set_num  TEXT NOT NULL,
+	fig_num  TEXT NOT NULL,
+	name     TEXT NOT NULL,
+	img_url  TEXT NOT NULL,
+	quantity INTEGER NOT NULL,
+	PRIMARY KEY (set_num, fig_num)
+) STRICT;
+CREATE TABLE set_parts (
+	id       INTEGER PRIMARY KEY AUTOINCREMENT,
+	set_num  TEXT NOT NULL,
+	fig_num  TEXT NOT NULL, -- empty: not part of a minifigure
+	part_num TEXT NOT NULL,
+	color_id TEXT NOT NULL,
+	name     TEXT NOT NULL,
+	color    TEXT NOT NULL,
+	rgb      TEXT NOT NULL,
+	img_url  TEXT NOT NULL,
+	quantity INTEGER NOT NULL, -- for all copies of the minifigure together
+	UNIQUE (set_num, fig_num, part_num, color_id)
+) STRICT;
+CREATE TABLE part_counts (
+	set_id  INTEGER NOT NULL REFERENCES sets (id) ON DELETE CASCADE,
+	part_id INTEGER NOT NULL REFERENCES set_parts (id),
+	found   INTEGER NOT NULL CHECK (found >= 0),
+	PRIMARY KEY (set_id, part_id)
+) STRICT, WITHOUT ROWID;
+`, `
+CREATE TABLE orders (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	supplier   TEXT NOT NULL CHECK (supplier IN ('lego', 'bricklink')),
+	created_at INTEGER NOT NULL
+) STRICT;
+CREATE TABLE order_items (
+	id         INTEGER PRIMARY KEY,
+	order_id   INTEGER NOT NULL REFERENCES orders (id) ON DELETE CASCADE,
+	set_id     INTEGER NOT NULL REFERENCES sets (id) ON DELETE CASCADE,
+	part_id    INTEGER NOT NULL REFERENCES set_parts (id),
+	element_id TEXT NOT NULL,
+	list       INTEGER NOT NULL, -- number of the file for LEGO, it must not change later
+	quantity   INTEGER NOT NULL CHECK (quantity > 0),
+	received   INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE INDEX order_items_order ON order_items (order_id);
+CREATE INDEX order_items_part ON order_items (set_id, part_id);
+CREATE INDEX set_parts_position ON set_parts (part_num || ':' || color_id);
+-- Parts that LEGO has refused. They are ordered at BrickLink instead.
+CREATE TABLE unavailable_parts (
+	part_num TEXT NOT NULL,
+	color_id TEXT NOT NULL,
+	PRIMARY KEY (part_num, color_id)
+) STRICT;
 `}
 
 var (
@@ -101,7 +156,7 @@ func openStore(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	path, err := filepath.Abs(filepath.Join(dir, "brickstock.db"))
+	path, err := filepath.Abs(filepath.Join(dir, databaseFile))
 	if err != nil {
 		return nil, err
 	}
@@ -268,6 +323,7 @@ type Set struct {
 	Notes           string
 	AddedAt         time.Time
 	HasInstructions bool
+	Missing         int // pieces known to be missing
 }
 
 // URL returns the address of the page of the set.
@@ -296,13 +352,14 @@ func (s *Store) CatalogSet(ctx context.Context, setNum string) (c CatalogSet, er
 
 const selectSets = `SELECT s.id, s.set_num, s.name, s.year, s.theme, s.num_parts, s.img_url,
 	coalesce(s.location_id, 0), coalesce(l.name, ''), s.condition, s.notes, s.added_at,
-	EXISTS (SELECT 1 FROM instructions i WHERE i.set_num = s.set_num AND NOT i.extra)
+	EXISTS (SELECT 1 FROM instructions i WHERE i.set_num = s.set_num AND NOT i.extra),
+	(SELECT coalesce(sum(p.quantity - c.found), 0) FROM part_counts c JOIN set_parts p ON p.id = c.part_id WHERE c.set_id = s.id)
 	FROM sets s LEFT JOIN locations l ON l.id = s.location_id `
 
 func scanSet(scan func(...any) error, v *Set) error {
 	var added int64
 	err := scan(&v.ID, &v.SetNum, &v.Name, &v.Year, &v.Theme, &v.NumParts, &v.ImgURL,
-		&v.LocationID, &v.Location, &v.Condition, &v.Notes, &added, &v.HasInstructions)
+		&v.LocationID, &v.Location, &v.Condition, &v.Notes, &added, &v.HasInstructions, &v.Missing)
 	v.AddedAt = time.Unix(added, 0)
 	return err
 }
@@ -313,6 +370,7 @@ type Filter struct {
 	LocationID int64 // -1: sets without a location
 	Condition  string
 	Incomplete bool // only sets without instructions
+	Missing    bool // only sets with missing parts
 }
 
 // Sets lists the inventory.
@@ -323,7 +381,9 @@ func (s *Store) Sets(ctx context.Context, f Filter) ([]Set, error) {
 		AND (?3 = 0 OR s.location_id = ?3 OR (?3 = -1 AND s.location_id IS NULL))
 		AND (?4 = '' OR s.condition = ?4)
 		AND (NOT ?5 OR NOT EXISTS (SELECT 1 FROM instructions i WHERE i.set_num = s.set_num AND NOT i.extra))
-		ORDER BY s.name COLLATE NOCASE, s.id`, f.Query, contains(f.Query), f.LocationID, f.Condition, f.Incomplete)
+		AND (NOT ?6 OR EXISTS (SELECT 1 FROM part_counts c JOIN set_parts p ON p.id = c.part_id
+			WHERE c.set_id = s.id AND c.found < p.quantity))
+		ORDER BY s.name COLLATE NOCASE, s.id`, f.Query, contains(f.Query), f.LocationID, f.Condition, f.Incomplete, f.Missing)
 	return collect(rows, err, func(r *sql.Rows, v *Set) error { return scanSet(r.Scan, v) })
 }
 
