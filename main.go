@@ -1,0 +1,107 @@
+// Brickstock keeps an inventory of a family's brick sets.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("brickstock stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func env(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+func run() error {
+	addr := flag.String("addr", env("BRICKSTOCK_ADDR", "127.0.0.1:8080"), "address to listen on")
+	data := flag.String("data", env("BRICKSTOCK_DATA", "data"), "folder for the database and files")
+	https := flag.Bool("https", env("BRICKSTOCK_HTTPS", "false") == "true", "the app is served over HTTPS by a proxy: send cookies over HTTPS only")
+	health := flag.Bool("health", false, "check a running instance and exit")
+	flag.Parse()
+
+	if *health {
+		return checkHealth(*addr)
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	store, err := openStore(*data)
+	if err != nil {
+		return err
+	}
+	defer store.Close()
+
+	catalog := newCatalog(store, *data)
+	srv, err := newServer(store, catalog, *https)
+	if err != nil {
+		return err
+	}
+	if n, err := store.CountUsers(ctx); err != nil {
+		return err
+	} else if n == 0 {
+		slog.Info("no accounts yet: open the app and enter this setup code", "code", srv.setupCode)
+	}
+	go catalog.Run(ctx)
+
+	hs := &http.Server{
+		Addr:              *addr,
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       time.Minute,
+		IdleTimeout:       2 * time.Minute,
+	}
+	failed := make(chan error, 1)
+	go func() { failed <- hs.ListenAndServe() }()
+	slog.Info("listening", "addr", *addr)
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	shutdown, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	if err := hs.Shutdown(shutdown); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return nil
+}
+
+// checkHealth is the container health check: the image has no curl.
+func checkHealth(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if host == "" || strings.Trim(host, "0.:") == "" {
+		host = "127.0.0.1"
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	res, err := client.Get("http://" + net.JoinHostPort(host, port) + "/healthz")
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return fmt.Errorf("status %s", res.Status)
+	}
+	return nil
+}

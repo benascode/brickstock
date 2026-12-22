@@ -1,0 +1,8 @@
+{{define "content"}}
+<h2>{{.Data.Set.Name}}</h2>
+{{template "facts" .Data.Set}}
+<form method="post" class="card">
+  {{template "setfields" .Data}}
+  <button>Erfassen</button>
+</form>
+{{end}}

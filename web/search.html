@@ -1,0 +1,13 @@
+{{define "content"}}
+{{if not .Data.Loaded}}<p class="error">Der Katalog ist noch nicht geladen. Beim ersten Start dauert das einen Moment und braucht Internet.</p>{{end}}
+<form method="get" class="filter">
+  <input type="search" name="q" value="{{.Data.Query}}" placeholder="Setnummer oder Name" aria-label="Setnummer oder Name" required autofocus>
+  <button>Suchen</button>
+</form>
+{{if .Data.Sets}}
+<ul class="rows">
+  {{range .Data.Sets}}<li><a href="/add/{{.SetNum}}"><strong>{{.Name}}</strong>{{template "facts" .}}</a></li>{{end}}
+</ul>
+{{if .Data.More}}<p class="muted">Es gibt weitere Treffer. Suche genauer, am besten mit der Nummer auf der Schachtel.</p>{{end}}
+{{else if .Data.Query}}<p>Nichts gefunden.</p>{{end}}
+{{end}}

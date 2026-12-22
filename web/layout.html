@@ -1,0 +1,47 @@
+{{define "layout"}}<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} – Brickstock</title>
+<link rel="icon" href="/icon.svg">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header>
+  <a class="brand" href="/">Brickstock</a>
+  {{with .User}}<nav>
+    <a href="/">Sets</a>
+    {{if .CanEdit}}<a href="/add">Erfassen</a> <a href="/locations">Standorte</a>{{end}}
+    {{if .IsAdmin}}<a href="/admin">Verwaltung</a>{{end}}
+    <a href="/account">{{.Name}}</a>
+    <form method="post" action="/logout"><button class="link">Abmelden</button></form>
+  </nav>{{end}}
+</header>
+<main>
+<h1>{{.Title}}</h1>
+{{template "content" .}}
+</main>
+</body>
+</html>{{end}}
+
+{{define "setfields"}}
+<label>Standort
+  <select name="location">
+    <option value="">Kein Standort</option>
+    {{range .Locations}}<option value="{{.ID}}"{{if eq .ID $.Set.LocationID}} selected{{end}}>{{.Name}}</option>{{end}}
+  </select>
+</label>
+<label>Zustand
+  <select name="condition">
+    {{range .Conditions}}<option value="{{.Value}}"{{if eq .Value $.Set.Condition}} selected{{end}}>{{.Label}}</option>{{end}}
+  </select>
+</label>
+<label>Notizen
+  <textarea name="notes" rows="3" maxlength="2000">{{.Set.Notes}}</textarea>
+</label>
+{{end}}
+
+{{define "facts"}}
+<p class="muted">{{.Number}} · {{.Year}} · {{.Theme}} · {{.NumParts}} Teile</p>
+{{end}}

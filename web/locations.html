@@ -1,0 +1,26 @@
+{{define "content"}}
+<form method="post" class="filter">
+  <input name="name" placeholder="Neuer Standort, z. B. Keller" aria-label="Neuer Standort" required maxlength="60">
+  <button>Hinzufügen</button>
+</form>
+<ul class="rows">
+  {{range $l := .Data}}<li class="item">
+    <form method="post" action="/locations/{{.ID}}" class="filter">
+      <input name="name" value="{{.Name}}" aria-label="Name" required maxlength="60">
+      <button class="secondary">Umbenennen</button>
+    </form>
+    <p><a href="/?location={{.ID}}">{{sets .Count}}</a></p>
+    <details><summary>Löschen</summary>
+      <form method="post" action="/locations/{{.ID}}/delete" class="filter">
+        {{if .Count}}<label>Sets umziehen nach
+          <select name="move_to" required>
+            <option value="">Bitte wählen</option>
+            {{range $.Data}}{{if ne .ID $l.ID}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}
+          </select>
+        </label>{{end}}
+        <button class="danger">Standort löschen</button>
+      </form>
+    </details>
+  </li>{{else}}<li class="item">Noch keine Standorte.</li>{{end}}
+</ul>
+{{end}}

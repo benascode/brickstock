@@ -1,0 +1,27 @@
+{{define "content"}}{{$s := .Data.Set}}
+{{template "facts" $s}}
+<div class="columns">
+  <div class="picture large"><img src="{{$s.ImageURL}}" alt="Bild von {{$s.Name}}"></div>
+  <div>
+  {{if .User.CanEdit}}
+  <form method="post" class="card">
+    {{template "setfields" .Data}}
+    <button>Speichern</button>
+  </form>
+  <details><summary>Set entfernen</summary>
+    <form method="post" action="/sets/{{$s.ID}}/delete">
+      <p>Das Set wird aus dem Inventar gelöscht.</p>
+      <button class="danger">Endgültig entfernen</button>
+    </form>
+  </details>
+  {{else}}
+  <dl>
+    <dt>Standort</dt><dd>{{or $s.Location "Kein Standort"}}</dd>
+    <dt>Zustand</dt><dd>{{condition $s.Condition}}</dd>
+    {{with $s.Notes}}<dt>Notizen</dt><dd class="notes">{{.}}</dd>{{end}}
+  </dl>
+  {{end}}
+  <p class="muted">Erfasst am {{date $s.AddedAt}}</p>
+  </div>
+</div>
+{{end}}

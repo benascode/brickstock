@@ -1,0 +1,8 @@
+{{define "content"}}
+{{with .Data}}<p class="error" role="alert">{{.}}</p>{{end}}
+<form method="post" class="card">
+  <label>Name <input name="name" required autocomplete="username" autofocus></label>
+  <label>Passwort <input type="password" name="password" required autocomplete="current-password"></label>
+  <button>Anmelden</button>
+</form>
+{{end}}

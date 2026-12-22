@@ -1,0 +1,23 @@
+services:
+  brickstock:
+    build: .
+    image: brickstock
+    restart: unless-stopped
+    ports:
+      # This computer only. For the home network: BRICKSTOCK_LISTEN=0.0.0.0:8080
+      - "${BRICKSTOCK_LISTEN:-127.0.0.1:8080}:8080"
+    environment:
+      TZ: Europe/Zurich
+      # Set to true behind an HTTPS proxy.
+      BRICKSTOCK_HTTPS: ${BRICKSTOCK_HTTPS:-false}
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  data:

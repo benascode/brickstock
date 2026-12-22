@@ -1,0 +1,9 @@
+{{define "content"}}
+<p>Lege das erste Konto an. Den Einrichtungscode findest du im Log: <code>docker compose logs brickstock</code></p>
+<form method="post" class="card">
+  <label>Einrichtungscode <input name="code" required autocomplete="off" autofocus></label>
+  <label>Name <input name="name" required maxlength="60" autocomplete="username"></label>
+  <label>Passwort (mindestens {{.Data}} Zeichen) <input type="password" name="password" required minlength="{{.Data}}" autocomplete="new-password"></label>
+  <button>Konto anlegen</button>
+</form>
+{{end}}

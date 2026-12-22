@@ -1,0 +1,9 @@
+{{define "content"}}
+<p>Nach dem Ändern des Passworts werden alle anderen Geräte abgemeldet.</p>
+<form method="post" class="card">
+  <input type="hidden" name="username" value="{{.User.Name}}" autocomplete="username">
+  <label>Bisheriges Passwort <input type="password" name="current" required autocomplete="current-password"></label>
+  <label>Neues Passwort (mindestens {{.Data}} Zeichen) <input type="password" name="password" required minlength="{{.Data}}" autocomplete="new-password"></label>
+  <button>Passwort ändern</button>
+</form>
+{{end}}

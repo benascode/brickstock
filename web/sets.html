@@ -1,0 +1,28 @@
+{{define "content"}}{{$f := .Data.Filter}}
+<form method="get" class="filter">
+  <input type="search" name="q" value="{{$f.Query}}" placeholder="Nummer, Name, Thema, Notiz" aria-label="Suche">
+  <select name="location" aria-label="Standort">
+    <option value="">Alle Standorte</option>
+    {{range .Data.Locations}}<option value="{{.ID}}"{{if eq .ID $f.LocationID}} selected{{end}}>{{.Name}} ({{.Count}})</option>{{end}}
+    <option value="-1"{{if eq $f.LocationID -1}} selected{{end}}>Kein Standort</option>
+  </select>
+  <select name="condition" aria-label="Zustand">
+    <option value="">Alle Zustände</option>
+    {{range .Data.Conditions}}<option value="{{.Value}}"{{if eq .Value $f.Condition}} selected{{end}}>{{.Label}}</option>{{end}}
+  </select>
+  <button>Filtern</button>
+</form>
+{{if .Data.Sets}}
+<p class="muted">{{sets (len .Data.Sets)}}, {{.Data.Parts}} Teile</p>
+<ul class="grid">
+  {{range .Data.Sets}}<li><a href="/sets/{{.ID}}">
+    <span class="picture"><img src="{{.ImageURL}}" alt="" loading="lazy"></span>
+    <strong>{{.Name}}</strong>
+    <span class="muted">{{.Number}} · {{.Year}}</span>
+    <span>{{or .Location "Kein Standort"}} · {{condition .Condition}}</span>
+  </a></li>{{end}}
+</ul>
+{{else}}
+<p>Keine Sets gefunden.{{if .User.CanEdit}} <a href="/add">Set erfassen</a>{{end}}</p>
+{{end}}
+{{end}}

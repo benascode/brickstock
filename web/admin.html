@@ -1,0 +1,33 @@
+{{define "content"}}{{$d := .Data}}
+<h2>Konten</h2>
+<ul class="rows">
+  {{range $u := $d.Users}}<li class="item">
+    <strong>{{.Name}}</strong>
+    <form method="post" action="/admin/users/{{.ID}}/role" class="filter">
+      <select name="role" aria-label="Rolle">{{range $d.Roles}}<option value="{{.Value}}"{{if eq .Value $u.Role}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      <button class="secondary">Rolle ändern</button>
+    </form>
+    <details><summary>Passwort neu setzen</summary>
+      <form method="post" action="/admin/users/{{.ID}}/password" class="filter">
+        <input type="hidden" name="username" value="{{.Name}}" autocomplete="username">
+        <input type="password" name="password" aria-label="Neues Passwort" required minlength="{{$d.MinPassword}}" autocomplete="new-password">
+        <button class="secondary">Setzen</button>
+      </form>
+    </details>
+    <details><summary>Konto löschen</summary>
+      <form method="post" action="/admin/users/{{.ID}}/delete"><button class="danger">Endgültig löschen</button></form>
+    </details>
+  </li>{{end}}
+</ul>
+<h3>Neues Konto</h3>
+<form method="post" action="/admin/users" class="card">
+  <label>Name <input name="name" required maxlength="60" autocomplete="off"></label>
+  <label>Rolle <select name="role">{{range $d.Roles}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select></label>
+  <label>Passwort (mindestens {{$d.MinPassword}} Zeichen) <input type="password" name="password" required minlength="{{$d.MinPassword}}" autocomplete="new-password"></label>
+  <button>Konto anlegen</button>
+</form>
+<h2>Katalog</h2>
+<p>{{if $d.CatalogUpdated.IsZero}}Noch nicht geladen.{{else}}Stand: {{date $d.CatalogUpdated}}. Er wird jede Woche automatisch aktualisiert.{{end}}
+Daten: <a href="https://rebrickable.com/" rel="noreferrer">Rebrickable</a></p>
+<form method="post" action="/admin/catalog"><button class="secondary">Jetzt aktualisieren</button></form>
+{{end}}
