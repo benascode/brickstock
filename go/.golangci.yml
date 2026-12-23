@@ -1,0 +1,26 @@
+---
+version: "2"
+linters:
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - nolintlint
+    - revive
+    - unconvert
+    - usestdlibvars
+  exclusions:
+    presets:
+      - std-error-handling
+    rules:
+      # All paths start at BRICKSTOCK_DATA, which the operator sets.
+      - linters: [gosec]
+        text: G703
+      # Downloads come from fixed hosts, see sameHost.
+      - linters: [gosec]
+        text: G704
+formatters:
+  enable:
+    - gofmt
+    - goimports

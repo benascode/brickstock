@@ -1,0 +1,8 @@
+{{define "content"}}
+<p><a class="button" href="/order">New order</a></p>
+<ul class="rows">
+  {{range .Data}}<li><a href="{{.URL}}"><strong>{{supplier .Supplier}}, {{date .CreatedAt}}</strong>
+    <span>{{if not .Pieces}}Empty{{else}}{{.Pieces}} parts{{if .Open}}, <span class="warn">{{.Open}} on the way</span>{{else}}, everything has arrived{{end}}{{end}}</span></a></li>
+  {{else}}<li class="item">No orders yet.</li>{{end}}
+</ul>
+{{end}}

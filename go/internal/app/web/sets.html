@@ -1,0 +1,38 @@
+{{define "intro"}}{{$f := .Data.Filter}}
+<p>{{sets (len .Data.Sets)}}, {{.Data.Parts}} parts</p>
+<form method="get" class="finder" role="search">
+  <div class="search"><input type="search" name="q" value="{{$f.Query}}" placeholder="Number, name, theme, note" aria-label="Search"><button>Search</button></div>
+  <fieldset class="chips"><legend class="hidden">Location</legend>
+    <label><input type="radio" name="location" value=""{{if not $f.LocationID}} checked{{end}}><span>Everywhere</span></label>
+    {{range .Data.Locations}}<label><input type="radio" name="location" value="{{.ID}}"{{if eq .ID $f.LocationID}} checked{{end}}><span>{{place .Name}} <small>{{.Count}}</small></span></label>{{end}}
+    <label><input type="radio" name="location" value="-1"{{if eq $f.LocationID -1}} checked{{end}}><span>No location</span></label>
+  </fieldset>
+  <div class="chips">
+    <select name="condition" aria-label="Condition">
+      <option value="">All conditions</option>
+      {{range .Data.Conditions}}<option value="{{.Value}}"{{if eq .Value $f.Condition}} selected{{end}}>{{t .Label}}</option>{{end}}
+    </select>
+    <label><input type="checkbox" name="parts" value="missing"{{if $f.Missing}} checked{{end}}><span>Incomplete</span></label>
+    <label><input type="checkbox" name="instructions" value="missing"{{if $f.Incomplete}} checked{{end}}><span>No instructions</span></label>
+  </div>
+</form>
+{{end}}
+{{define "content"}}
+{{if .Data.Sets}}
+<ul class="grid">
+  {{range .Data.Sets}}<li><a href="/sets/{{.ID}}">
+    <span class="picture"><img src="{{.ImageURL}}" alt="" loading="lazy"></span>
+    <strong>{{.Name}}</strong>
+    <span class="muted">{{.Number}} · {{.Year}}</span>
+    <span>{{or (place .Location) (t "No location")}} · {{condition .Condition}}</span>
+    <span class="state">{{if .Missing}}<span class="tag bad">{{.Missing}} parts missing</span>
+    {{else if and .Total (eq .Counted .Total)}}<span class="tag good">Complete</span>
+    {{else if .Counted}}<progress max="{{.Total}}" value="{{.Counted}}" aria-label="Counted parts"></progress>
+    {{else}}<span class="tag">Not counted</span>{{end}}
+    {{if not .HasInstructions}}<span class="tag">No instructions</span>{{end}}</span>
+  </a></li>{{end}}
+</ul>
+{{else}}
+<div class="empty"><p>No sets found.</p>{{if .User.CanEdit}}<p><a class="button" href="/add">Add a set</a></p>{{end}}</div>
+{{end}}
+{{end}}

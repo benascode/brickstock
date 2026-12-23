@@ -1,0 +1,8 @@
+[Unit]
+Description=Restart hanging containers of brickstock
+After=docker.service
+
+[Service]
+Type=oneshot
+# Not the database: it may need time to recover after a crash.
+ExecStart=/bin/sh -c "for s in web caddy; do docker ps --quiet --filter health=unhealthy --filter label=com.docker.compose.project=brickstock --filter label=com.docker.compose.service=$$s; done | xargs --no-run-if-empty docker restart"

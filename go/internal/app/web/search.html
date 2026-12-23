@@ -1,0 +1,13 @@
+{{define "content"}}
+{{if not .Data.Loaded}}<p class="error">The catalog is not loaded yet. At the first start this takes a moment and needs the internet.</p>{{end}}
+<form method="get" class="filter wide-search">
+  <input type="search" name="q" value="{{.Data.Query}}" placeholder="Set number or name" aria-label="Set number or name" required autofocus>
+  <button>Search</button>
+</form>
+{{if .Data.Sets}}
+<ul class="rows">
+  {{range .Data.Sets}}{{$id := index $.Data.Owned .SetNum}}<li><a href="{{if $id}}/sets/{{$id}}{{else}}/add/{{.SetNum}}{{end}}"><strong>{{.Name}}</strong>{{template "facts" .}}{{if $id}}<p>Already in the inventory</p>{{end}}</a></li>{{end}}
+</ul>
+{{if .Data.More}}<p class="muted">There are more results. Search more precisely, best with the number on the box.</p>{{end}}
+{{else if .Data.Query}}<p>Nothing found.</p>{{end}}
+{{end}}

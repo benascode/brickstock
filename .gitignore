@@ -1,0 +1,28 @@
+# Local settings
+.env
+
+# Local build and data
+/brickstock
+/data/
+/go/brickstock
+/go/data/
+
+/lint/node_modules/
+/lint/.lighthouseci/
+/lint/results/
+
+# Backups
+*.tar
+
+# Editors and OS
+.DS_Store
+.idea/
+.vscode/
+
+# Automation: settings and state of your own installation
+*.tfvars
+!example.tfvars
+*.tfstate*
+.terraform/
+/ansible/inventory/*
+!/ansible/inventory/example.yml

@@ -1,0 +1,9 @@
+{{define "content"}}
+<h2>{{.Data.Set.Name}}</h2>
+{{template "facts" .Data.Set}}
+{{if .Data.Set.ID}}<p>This set is already in the inventory. <a href="{{.Data.Set.URL}}">Go to the set</a></p>
+{{else}}<form method="post" class="card">
+  {{template "setfields" .Data}}
+  <button>Add</button>
+</form>{{end}}
+{{end}}

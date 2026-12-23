@@ -1,0 +1,18 @@
+# To try OpenTelemetry on this computer, not for lasting use: Grafana with
+# everything it needs in one container, http://localhost:3000.
+#   docker compose -f compose.yml -f compose.telemetry.yml up --detach
+x-telemetry: &telemetry
+  environment:
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://telemetry:4318
+  depends_on: [telemetry] # stops after the app
+
+services:
+  web: *telemetry
+  worker: *telemetry
+
+  telemetry:
+    image: grafana/otel-lgtm:0.44.0@sha256:9fe7517699e00adb1573b52f5c6217813b1360090629e1f115e2d9f5721a53a2
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${BRICKSTOCK_GRAFANA_PORT:-3000}:3000"
+    networks: [frontend]

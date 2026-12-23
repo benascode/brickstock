@@ -1,0 +1,37 @@
+{{define "content"}}{{$d := .Data}}{{$o := $d.Order}}
+<p><a href="/orders">All orders</a> · {{date $o.CreatedAt}} · {{$o.Pieces}} parts, {{$o.Open}} on the way</p>
+{{if $d.Open}}
+{{if eq $o.Supplier "lego"}}
+<ol class="steps">
+  <li>Download the list: {{range $d.Lists}}<a href="{{$o.URL}}/lego/{{.}}" download>File {{.}}</a> {{end}}</li>
+  <li>At <a href="https://www.lego.com/{{language}}-ch/pick-and-build/pick-a-brick" target="_blank" rel="noopener noreferrer">LEGO Pick a Brick</a> choose “Upload list”{{if gt (len $d.Lists) 1}}, one file after the other{{end}}.</li>
+  <li>If LEGO offers a file with unavailable parts, upload it here. These parts then go to the list for BrickLink.
+    <form method="post" action="{{$o.URL}}/unavailable" enctype="multipart/form-data" class="filter">
+      <input type="file" name="file" accept=".csv,text/csv" required aria-label="CSV file from LEGO"><button class="secondary">Read file</button></form></li>
+  <li>Order at LEGO. Below CHF 12 there is a service fee.</li>
+</ol>
+{{else}}
+<ol class="steps">
+  <li><a href="{{$o.URL}}/bricklink" download>Download the wanted list</a></li>
+  <li>At BrickLink, open <a href="https://www.bricklink.com/v2/wanted/upload.page" target="_blank" rel="noopener noreferrer">Want › Upload</a> and choose the format “BrickLink XML” and paste the content of the file.</li>
+  <li>When you look for sellers, check that they ship to Switzerland.</li>
+</ol>
+{{if $d.Manual}}<h2>Search by hand</h2>
+<p>These parts often have another number at BrickLink and are not in the wanted list. The link shows the numbers of the other catalogs.</p>
+<ul>{{range $d.Manual}}<li>{{.Quantity}}× <a href="{{.CatalogURL}}" target="_blank" rel="noopener noreferrer">{{.Name}}</a>, {{color .Color}} ({{.PartNum}})</li>{{end}}</ul>{{end}}
+{{end}}
+<h2>On the way</h2>
+<form method="post" action="{{$o.URL}}/items">
+  <ul class="parts">{{range $d.Open}}{{template "position" (position . true)}}{{end}}</ul>
+  <p class="filter"><button name="action" value="received">Selected parts have arrived</button>
+  <button name="action" value="remove" class="secondary">{{if eq $o.Supplier "lego"}}Selected parts are not available{{else}}Selected parts were not ordered{{end}}</button>
+  <button name="action" value="all" class="secondary">Everything has arrived</button></p>
+</form>
+{{else if not $d.Received}}<p>This order is empty.</p>{{end}}
+{{if $d.Received}}<h2>Arrived</h2>
+<p>The parts have been added to the counts of the sets.</p>
+{{template "positions" $d.Received}}{{end}}
+<details><summary>Delete order</summary>
+  <form method="post" action="{{$o.URL}}/delete"><p>What is still on the way counts as missing again. What has arrived stays counted.</p>
+  <button class="danger">Delete for good</button></form></details>
+{{end}}

@@ -1,0 +1,101 @@
+# brickstock on any Docker host:
+#   cd docker-compose
+#   cp .env.example .env   # set a password for the database
+#   docker compose up --detach
+name: brickstock
+
+x-app: &app
+  image: ghcr.io/benascode/brickstock:${BRICKSTOCK_VERSION:-latest}
+  restart: unless-stopped
+  volumes:
+    - files:/data
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+
+x-environment: &environment
+  TZ: Europe/Zurich
+  PGHOST: database
+  PGDATABASE: brickstock
+  PGUSER: brickstock
+  PGPASSWORD: ${DATABASE_PASSWORD:?set DATABASE_PASSWORD in .env}
+  # OpenTelemetry, off without an endpoint.
+  OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+  OTEL_EXPORTER_OTLP_HEADERS: ${OTEL_EXPORTER_OTLP_HEADERS:-}
+
+services:
+  # Pages, accounts, counting and orders.
+  web:
+    <<: *app
+    command: web
+    environment:
+      <<: *environment
+      # Set to true behind an HTTPS proxy.
+      BRICKSTOCK_HTTPS: ${BRICKSTOCK_HTTPS:-false}
+    ports:
+      # This computer only. Other devices need HTTPS, see the README.
+      - "${BRICKSTOCK_LISTEN:-127.0.0.1:8080}:8080"
+    networks: [frontend, backend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/brickstock", "health"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      start_interval: 1s
+
+  # Downloads catalog, pictures and instructions.
+  worker:
+    <<: *app
+    command: worker
+    environment: *environment
+    networks: [frontend, backend]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Creates or updates the tables and stops.
+  migrate:
+    <<: *app
+    command: migrate
+    environment: *environment
+    restart: "no"
+    networks: [backend]
+    depends_on:
+      database:
+        condition: service_healthy
+
+  database:
+    image: postgres:19.0-alpine3.25@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?set DATABASE_PASSWORD in .env}
+    volumes:
+      - database:/var/lib/postgresql
+      - ./database.sql:/docker-entrypoint-initdb.d/database.sql:ro
+    networks: [backend]
+    shm_size: 128m
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=brickstock"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+      start_interval: 1s
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  frontend:
+  # The database cannot reach the internet and is not reachable from outside.
+  backend:
+    internal: true
+
+volumes:
+  files:
+  database:

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" role="img" aria-labelledby="title desc">
+  <title id="title">brickstock</title>
+  <desc id="desc">The worker downloads the set catalog from Rebrickable and the building instructions from lego.com, the web process manages sets, counts and orders, both use a PostgreSQL 19 database</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0f172a"/>
+      <stop offset="1" stop-color="#1e293b"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#38bdf8"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="300" rx="16" fill="url(#bg)"/>
+
+  <!-- Rebrickable, lego.com -> worker -> database <- web -->
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" text-anchor="middle">
+    <g stroke-width="2.5" fill="#0f172a">
+      <rect x="24" y="54" width="140" height="64" rx="10" stroke="#facc15"/>
+      <rect x="24" y="182" width="140" height="64" rx="10" stroke="#f97316"/>
+      <rect x="222" y="182" width="130" height="64" rx="10" stroke="#38bdf8"/>
+      <rect x="222" y="54" width="130" height="64" rx="10" stroke="#38bdf8"/>
+      <rect x="418" y="118" width="140" height="64" rx="10" stroke="#a78bfa"/>
+    </g>
+    <g stroke="#38bdf8" stroke-width="2.5" fill="none" marker-end="url(#arrow)">
+      <path d="M164 104 L216 192"/>
+      <path d="M164 214 H216"/>
+      <path d="M352 214 L412 172"/>
+      <path d="M352 86 L412 128"/>
+    </g>
+    <text x="94" y="83" font-size="15" fill="#f8fafc">Rebrickable</text>
+    <text x="94" y="103" font-size="12" fill="#facc15">catalog</text>
+    <text x="94" y="211" font-size="15" fill="#f8fafc">lego.com</text>
+    <text x="94" y="231" font-size="12" fill="#f97316">instructions</text>
+    <text x="287" y="211" font-size="15" fill="#f8fafc">worker</text>
+    <text x="287" y="231" font-size="12" fill="#94a3b8">downloads</text>
+    <text x="287" y="83" font-size="15" fill="#f8fafc">web</text>
+    <text x="287" y="103" font-size="12" fill="#94a3b8">sets · orders</text>
+    <text x="488" y="147" font-size="15" fill="#f8fafc">database</text>
+    <text x="488" y="167" font-size="12" fill="#a78bfa">PostgreSQL 19</text>
+  </g>
+
+  <g font-family="system-ui, -apple-system, Segoe UI, sans-serif">
+    <text x="630" y="135" font-size="48" font-weight="700" fill="#f8fafc">brickstock</text>
+    <text x="632" y="178" font-size="20" fill="#a3bbd0">Family inventory of sets, instructions and missing parts</text>
+    <text x="632" y="208" font-size="16" fill="#94a3b8">Go · PostgreSQL 19 · web and worker · works offline</text>
+  </g>
+</svg>

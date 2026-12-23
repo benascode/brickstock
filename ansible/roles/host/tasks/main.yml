@@ -1,0 +1,120 @@
+---
+- name: Wait until the first start is done
+  ansible.builtin.command: cloud-init status --wait
+  register: host_cloud_init
+  changed_when: false
+  failed_when: host_cloud_init.rc not in [0, 2] # 2: done with warnings
+
+- name: Install packages
+  ansible.builtin.apt:
+    name: [cosign, curl, nftables, qemu-guest-agent, rsync, unattended-upgrades]
+    install_recommends: false
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Install the client for a NAS
+  when: brickstock_backup_mount.type is match('nfs')
+  ansible.builtin.apt:
+    name: nfs-common
+    install_recommends: false
+
+- name: Start the agent for Proxmox VE
+  ansible.builtin.service:
+    name: qemu-guest-agent
+    state: started
+
+- name: Create the folder for the watchdog settings
+  ansible.builtin.file:
+    path: /etc/systemd/system.conf.d
+    state: directory
+    mode: "0755"
+
+- name: Reset the machine when it freezes
+  ansible.builtin.copy:
+    dest: /etc/systemd/system.conf.d/watchdog.conf
+    content: |
+      [Manager]
+      RuntimeWatchdogSec=30
+    mode: "0644"
+  notify: Reload the system manager
+
+- name: Write the firewall rules
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    mode: "0644"
+    validate: nft --check --file %s
+  notify: Reload the firewall
+
+- name: Start the firewall
+  ansible.builtin.service:
+    name: nftables
+    enabled: true
+    state: started
+
+- name: Look at the disks
+  ansible.builtin.command: lsblk --nodeps --noheadings --output NAME,SERIAL
+  register: host_disks
+  changed_when: false
+
+- name: Format the backup disk if it is empty
+  when: brickstock_backup_mount.src == "LABEL=brickstock-bak"
+  ansible.builtin.shell: # noqa: command-instead-of-shell
+    cmd: |
+      set -eu
+      disk=/dev/{{ (host_disks.stdout_lines | map('split') | selectattr(1, 'defined') | selectattr(1, 'equalto', 'backup') | first)[0] }}
+      if blkid --match-token LABEL=brickstock-bak "$disk" >/dev/null; then exit; fi
+      if [ -n "$(wipefs --noheadings "$disk")" ] || [ "$(lsblk --noheadings --output TYPE "$disk")" != disk ]; then
+        echo "$disk is not empty and not the backup disk" >&2; exit 1
+      fi
+      if ! cmp --quiet --bytes="$(blockdev --getsize64 "$disk")" "$disk" /dev/zero; then
+        echo "$disk has unknown data" >&2; exit 1
+      fi
+      mkfs.ext4 -q -L brickstock-bak "$disk"; echo formatted
+  register: host_format
+  changed_when: "'formatted' in host_format.stdout"
+
+- name: Mount the backup folder at every start
+  ansible.builtin.lineinfile:
+    path: /etc/fstab
+    regexp: '\s/srv/brickstock-backup\s'
+    line: "{{ brickstock_backup_mount.src }} /srv/brickstock-backup {{ brickstock_backup_mount.type }} {{ brickstock_backup_mount.options }} 0 2"
+  notify: Reload the system manager
+
+- name: Look whether the backup folder is mounted
+  ansible.builtin.command: mountpoint --quiet /srv/brickstock-backup
+  register: host_mounted
+  changed_when: false
+  failed_when: false
+
+- name: Mount the backup folder
+  when: host_mounted.rc != 0
+  ansible.builtin.command: # noqa: command-instead-of-module
+    cmd: mount --mkdir /srv/brickstock-backup
+  changed_when: true
+
+- name: Check that it is the right one
+  ansible.builtin.command: findmnt --mountpoint /srv/brickstock-backup --source {{ brickstock_backup_mount.src }}
+  register: host_source
+  changed_when: false
+  failed_when: host_source.rc != 0 # another source is still mounted: restart the machine
+
+# Below the mount the folder belongs to root: without the mount, nothing is
+# written to the system disk by mistake.
+- name: Create the backup folders
+  ansible.builtin.file:
+    path: "/srv/brickstock-backup{{ item }}"
+    state: directory
+    owner: "70" # postgres in the image of the database
+    group: "70"
+    mode: "0700"
+  loop: ["", /series]
+
+- name: Create the backup folder for files
+  ansible.builtin.file:
+    path: "/srv/brickstock-backup/files"
+    state: directory
+    mode: "0755"
+
+- name: Apply changes now
+  ansible.builtin.meta: flush_handlers

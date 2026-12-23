@@ -1,0 +1,56 @@
+{{define "intro"}}{{template "facts" .Data.Set}}{{end}}
+{{define "content"}}{{$s := .Data.Set}}
+<div class="columns">
+  <div class="picture large"><img src="{{$s.ImageURL}}" alt="Picture of {{$s.Name}}"></div>
+  <div class="stack">
+  <section class="card"><h2>Part list</h2>
+    {{if .Data.Progress.Total}}{{template "progress" .Data.Progress}}
+    <a class="button" href="{{$s.URL}}/parts">Count parts</a>{{else}}<p class="muted"><a href="{{$s.URL}}/parts">The part list</a> is not here yet.</p>{{end}}
+  </section>
+  {{if .User.CanEdit}}
+  <form method="post" class="card">
+    {{template "setfields" .Data}}
+    <button>Save</button>
+  </form>
+  <details><summary>Remove set</summary>
+    <form method="post" action="/sets/{{$s.ID}}/delete">
+      <p>The set is deleted from the inventory. Its instructions stay and are back when you add it again. Its count is deleted, and its parts disappear from all orders, even if they are still on the way.</p>
+      <button class="danger">Remove for good</button>
+    </form>
+  </details>
+  {{else}}
+  <dl class="card">
+    <dt>Location</dt><dd>{{or (place $s.Location) (t "No location")}}</dd>
+    <dt>Condition</dt><dd>{{condition $s.Condition}}</dd>
+    {{with $s.Notes}}<dt>Notes</dt><dd class="notes">{{.}}</dd>{{end}}
+  </dl>
+  {{end}}
+  <p class="muted">Added on {{date $s.AddedAt}}</p>
+  </div>
+</div>
+<h2>Instructions</h2>
+{{if eq .Data.Search "pending"}}<p>The instructions are being looked up and downloaded from LEGO. This can take some minutes. <a href="{{$s.URL}}">Reload the page</a></p>
+{{else if eq .Data.Search "failed"}}<p class="error">The instructions could not be downloaded completely. The app tries again later.</p>
+{{else if not .Data.Instructions}}<p>{{if eq .Data.Search "none"}}No instructions were found at LEGO for this set.{{else}}No instructions stored.{{end}}{{if .User.CanEdit}} Upload a scan as PDF.{{end}}</p>{{end}}
+<ul class="grid files">
+  {{range .Data.Instructions}}<li class="item">
+    <a class="pdf" href="/instructions/{{.ID}}" target="_blank" rel="noopener">{{template "i-pdf"}}<strong>{{instructiontitle .}}</strong></a>
+    <span class="muted">PDF, {{megabytes .}}{{if not .SourceURL}}, uploaded by hand{{end}}</span>
+    {{if $.User.CanEdit}}<details><summary>Delete</summary>
+      <form method="post" action="{{$s.URL}}/instructions/{{.ID}}/delete">
+        <p>The file is deleted from the server.</p>
+        <button class="danger">Delete for good</button>
+      </form>
+    </details>{{end}}
+  </li>{{end}}
+</ul>
+{{if .User.CanEdit}}
+<form method="post" action="{{$s.URL}}/instructions/upload" enctype="multipart/form-data" class="filter">
+  <input type="file" name="file" accept="application/pdf,.pdf" required aria-label="PDF file">
+  <button>Upload PDF</button>
+</form>
+{{if ne .Data.Search "pending"}}<form method="post" action="{{$s.URL}}/instructions/search" class="filter">
+  <button class="secondary">Search at LEGO again</button>
+</form>{{end}}
+{{end}}
+{{end}}

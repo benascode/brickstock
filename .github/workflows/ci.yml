@@ -1,0 +1,150 @@
+---
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call: # by the release
+  schedule:
+    - cron: "17 4 * * 1" # new vulnerabilities appear without a change here
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - name: golangci-lint
+        working-directory: go
+        run: go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0 run ./... && go mod tidy -diff
+      - name: actionlint
+        run: go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+      - name: OpenTofu
+        working-directory: tofu
+        run: |
+          tofu() { docker run --rm --volume "$PWD:/tofu" --workdir /tofu ghcr.io/opentofu/opentofu:1.13.13@sha256:d81dd6c4c57a513130c322e491ee88aa0524ff210e84a0b2f117f36f789bcf5a "$@"; }
+          tofu fmt -check -diff
+          tofu init -backend=false -input=false -lockfile=readonly
+          tofu validate
+      - name: Ansible
+        working-directory: ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install --quiet --requirement requirements-dev.txt
+          PATH="$RUNNER_TEMP/ansible/bin:$PATH" ansible-lint --offline --profile production
+      - name: Known vulnerabilities in Go modules
+        working-directory: go
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Install the web tools
+        working-directory: lint
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci --ignore-scripts --no-fund
+      - name: stylelint and eslint
+        working-directory: lint
+        run: npm run lint
+      - name: Known vulnerabilities in the web tools
+        working-directory: lint
+        run: npm audit --audit-level=high
+
+  test:
+    name: Test
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:19.0-alpine3.25@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
+        env:
+          POSTGRES_PASSWORD: test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go/go.mod
+          cache: false
+      - name: Test
+        working-directory: go
+        env:
+          TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+        run: go test -race -timeout 90s ./...
+
+  container:
+    name: Container
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      COMPOSE_FILE: compose.yml:compose.build.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compose files
+        working-directory: docker-compose
+        run: |
+          echo "DATABASE_PASSWORD=$(openssl rand -hex 24)" > .env
+          docker compose config --quiet
+          export BRICKSTOCK_DOMAIN=example.org BRICKSTOCK_BACKUP=/tmp
+          for f in https certificate backup restore telemetry; do
+            docker compose -f compose.yml -f "compose.$f.yml" config --quiet
+          done
+      - name: Build and start until healthy
+        working-directory: docker-compose
+        run: docker compose up --build --detach --wait --wait-timeout 90
+      - name: Known vulnerabilities in the image
+        run: |
+          docker save brickstock --output /tmp/image.tar
+          docker run --rm --volume /tmp/image.tar:/image.tar:ro \
+            anchore/grype:v0.124.0@sha256:4a04a5aa499cf7b31034a7a64adc098d642ab35b76535db878503dfacf8e9a77 \
+            docker-archive:/image.tar --only-fixed --fail-on high
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26.15.1
+          package-manager-cache: false
+      - name: Install the web tools
+        working-directory: lint
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+        run: npm ci --ignore-scripts --no-fund
+      - name: Browser tests with axe and htmlhint
+        working-directory: docker-compose
+        run: |
+          docker compose stop worker # the demo data replaces the catalog
+          docker compose exec -T database psql -q -v ON_ERROR_STOP=1 -U postgres brickstock < ../lint/demo.sql
+          SETUP_CODE=$(docker compose logs --no-log-prefix web | sed -n 's/.*code=//p')
+          echo "::add-mask::$SETUP_CODE"
+          export SETUP_CODE
+          cd ../lint
+          npm test
+      - name: Lighthouse
+        working-directory: lint
+        run: npm run lighthouse
+      - name: Logs
+        if: failure()
+        working-directory: docker-compose
+        run: docker compose logs | sed 's/code=.*/code=***/'

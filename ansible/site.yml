@@ -1,0 +1,11 @@
+---
+# Sets up the machine, or repairs it. On a new machine with a backup in
+# /srv/brickstock-backup the data comes back too.
+- name: Brickstock
+  hosts: all
+  become: true
+  roles:
+    - host
+    - docker
+    - certificate
+    - app
