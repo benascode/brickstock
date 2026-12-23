@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/benascode/brickstock/actions/workflows/ci.yml"><img src="https://github.com/benascode/brickstock/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/benascode/brickstock/pkgs/container/brickstock"><img src="https://img.shields.io/github/v/tag/benascode/brickstock?sort=semver&label=release" alt="Latest release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/go-1.27.5-00ADD8?logo=go&logoColor=white" alt="Go 1.27.5"></a>
   <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/postgresql-19.0-4169E1?logo=postgresql&logoColor=white" alt="PostgreSQL 19.0"></a>
