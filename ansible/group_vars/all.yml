@@ -1,6 +1,9 @@
 ---
-# Version of the image, for example 1.0.0.
+# Version for a new machine, for example 1.0.0.
 brickstock_version: latest
+# Every night: the newest release with the same first number, with its Compose files and
+# timers. After the first run Ansible leaves these and the version alone.
+brickstock_auto_update: true
 # Image from docker save on your computer instead of a download.
 brickstock_image_archive: ""
 # Where the backup folder /srv/brickstock-backup comes from: the second disk, or for example

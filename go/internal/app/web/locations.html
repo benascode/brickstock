@@ -1,26 +1,26 @@
 {{define "content"}}
 <form method="post" class="filter">
-  <input name="name" placeholder="Neuer Standort, z. B. Keller" aria-label="Neuer Standort" required maxlength="60">
-  <button>Hinzufügen</button>
+  <input name="name" placeholder="New location, e.g. basement" aria-label="New location" required maxlength="60">
+  <button>Add location</button>
 </form>
 <ul class="rows">
   {{range $l := .Data}}<li class="item">
     <form method="post" action="/locations/{{.ID}}" class="filter">
       <input name="name" value="{{.Name}}" aria-label="Name" required maxlength="60">
-      <button class="secondary">Umbenennen</button>
+      <button class="secondary">Rename</button>
     </form>
     <p>{{with place .Name}}{{if ne . $l.Name}}{{.}} · {{end}}{{end}}<a href="/?location={{.ID}}">{{sets .Count}}</a></p>
-    <details><summary>Löschen</summary>
+    <details><summary>Delete</summary>
       <form method="post" action="/locations/{{.ID}}/delete" class="filter">
-        {{if .Count}}<label>Sets umziehen nach
+        {{if .Count}}<label>Move sets to
           <select name="move_to" required>
-            <option value="">Bitte wählen</option>
+            <option value="">Please choose</option>
             {{range $.Data}}{{if ne .ID $l.ID}}<option value="{{.ID}}">{{place .Name}}</option>{{end}}{{end}}
           </select>
         </label>{{end}}
-        <button class="danger">Standort löschen</button>
+        <button class="danger">Delete location</button>
       </form>
     </details>
-  </li>{{else}}<li class="item">Noch keine Standorte.</li>{{end}}
+  </li>{{else}}<li class="item">No locations yet.</li>{{end}}
 </ul>
 {{end}}

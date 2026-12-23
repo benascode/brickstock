@@ -51,7 +51,7 @@ type Instruction struct {
 }
 
 // ownFile is the title of uploads without a usable file name.
-const ownFile = "Eigene Datei"
+const ownFile = "Own file"
 
 // Megabytes returns the size for the user.
 func (i Instruction) Megabytes() string {
@@ -242,12 +242,12 @@ func findLinks(page []byte, prefix string) (links []link, found int) {
 		switch {
 		case bytes.HasPrefix(part, []byte("false")):
 			main++
-			links = append(links, link{"Bauanleitung " + strconv.Itoa(main), url, false})
+			links = append(links, link{"Building instructions " + strconv.Itoa(main), url, false})
 		case language == "DE" || language == "EN":
-			links = append(links, link{"Zusatzheft " + language, url, true})
+			links = append(links, link{"Extra booklet " + language, url, true})
 		case language == "":
 			extra++
-			links = append(links, link{"Zusatzheft " + strconv.Itoa(extra), url, true})
+			links = append(links, link{"Extra booklet " + strconv.Itoa(extra), url, true})
 		}
 	}
 	return links, found
@@ -458,7 +458,7 @@ func (s *server) showInstruction(w http.ResponseWriter, r *http.Request, _ *User
 	f, err := os.Open(s.library.path(i))
 	if errors.Is(err, fs.ErrNotExist) {
 		slog.Error("file of an instruction is missing", "set", i.SetNum, "file", i.File)
-		return userError{http.StatusNotFound, "Die Datei fehlt auf dem Server. Suche sie beim Set nochmals."}
+		return userError{http.StatusNotFound, "The file is missing on the server. Search for it again on the page of the set."}
 	}
 	if err != nil {
 		return err
@@ -512,22 +512,22 @@ func (s *server) uploadInstruction(w http.ResponseWriter, r *http.Request, _ *Us
 	}
 	form, err := r.MultipartReader()
 	if err != nil {
-		return badRequest("Das Formular ist unvollständig.")
+		return badRequest("The form is incomplete.")
 	}
 	// Stream the file: a parsed form would keep it in memory.
 	part, err := form.NextPart()
 	if err != nil || part.FormName() != "file" {
-		return badRequest("Wähle eine PDF-Datei.")
+		return badRequest("Choose a PDF file.")
 	}
 	err = s.library.Add(r.Context(), Instruction{SetNum: v.SetNum, Title: uploadTitle(part.FileName())}, part)
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.Is(err, errNotPDF):
-		return badRequest("Das ist keine PDF-Datei.")
+		return badRequest("This is not a PDF file.")
 	case errors.As(err, &tooLarge):
-		return userError{http.StatusRequestEntityTooLarge, "Die Datei ist zu gross. Erlaubt ist 1 GB."}
+		return userError{http.StatusRequestEntityTooLarge, "The file is too large. The limit is 1 GB."}
 	case errors.Is(err, io.ErrUnexpectedEOF):
-		return badRequest("Der Upload wurde unterbrochen.")
+		return badRequest("The upload was interrupted.")
 	case err != nil:
 		return err
 	}

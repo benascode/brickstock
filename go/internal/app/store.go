@@ -158,12 +158,18 @@ ALTER TABLE users ADD COLUMN language text NOT NULL DEFAULT '' CHECK (language I
 `, `
 -- German name, empty: there is none, NULL: not looked up yet.
 ALTER TABLE sets ADD COLUMN name_de text;
+`, `
+-- The texts of the app are in English now, German is a translation.
+UPDATE instructions SET title = replace(replace(title, 'Bauanleitung', 'Building instructions'), 'Zusatzheft', 'Extra booklet')
+	WHERE source_url <> '';
+UPDATE instructions SET title = 'Own file' WHERE title = 'Eigene Datei';
 `}
 
 var (
 	errNotFound  = errors.New("not found")
 	errDuplicate = errors.New("already exists")
 	errInUse     = errors.New("still in use")
+	errCounted   = errors.New("counted by somebody else")
 	errLastAdmin = errors.New("last admin")
 	errSetupDone = errors.New("setup already done")
 )
@@ -484,13 +490,13 @@ type Filter struct {
 func (s *Store) Sets(ctx context.Context, f Filter) ([]Set, error) {
 	rows, err := s.db.Query(ctx, selectSets(ctx)+`
 		WHERE ($1 = '' OR s.set_num ILIKE $2 OR s.name ILIKE $2 OR s.name_de ILIKE $2
-			OR s.theme ILIKE $2 OR s.notes ILIKE $2)
+			OR s.theme ILIKE $2 OR string_to_array(s.theme, ' / ') && $7 OR s.notes ILIKE $2)
 		AND ($3::bigint = 0 OR s.location_id = $3 OR ($3 = -1 AND s.location_id IS NULL))
 		AND ($4 = '' OR s.condition = $4)
 		AND (NOT $5::boolean OR NOT EXISTS (SELECT 1 FROM instructions i WHERE i.set_num = s.set_num AND NOT i.extra))
 		AND (NOT $6::boolean OR EXISTS (SELECT 1 FROM part_counts c JOIN set_parts p ON p.id = c.part_id
 			WHERE c.set_id = s.id AND c.found < p.quantity))
-		ORDER BY `+setName(ctx)+` COLLATE "de-x-icu", s.id`, f.Query, contains(f.Query), f.LocationID, f.Condition, f.Incomplete, f.Missing)
+		ORDER BY `+setName(ctx)+` COLLATE "de-x-icu", s.id`, f.Query, contains(f.Query), f.LocationID, f.Condition, f.Incomplete, f.Missing, themesLike(f.Query))
 	return collect(rows, err, func(r pgx.Rows, v *Set) error { return scanSet(r.Scan, v) })
 }
 

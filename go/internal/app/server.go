@@ -51,8 +51,8 @@ const (
 type option struct{ Value, Label string }
 
 var (
-	conditions = []option{{"built", "Gebaut"}, {"disassembled", "Zerlegt"}, {"sealed", "Originalverpackt"}}
-	roles      = []option{{roleViewer, "Kind (ansehen, Teile zählen)"}, {roleEditor, "Erwachsen (erfassen)"}, {roleAdmin, "Admin (alles)"}}
+	conditions = []option{{"built", "Built"}, {"disassembled", "Taken apart"}, {"sealed", "Sealed"}}
+	roles      = []option{{roleViewer, "Child (look, count parts)"}, {roleEditor, "Adult (add and edit)"}, {roleAdmin, "Admin (everything)"}}
 )
 
 func label(options []option, value string) string {
@@ -101,6 +101,8 @@ func parsePages(language string) (map[string]*template.Template, error) {
 	funcs := template.FuncMap{
 		"t":         t,
 		"language":  func() string { return language },
+		"color":     func(name string) string { return colorText(language, name) },
+		"theme":     func(name string) string { return themeText(language, name) },
 		"place":     func(name string) string { return placeName(language, name) },
 		"condition": func(v string) string { return t(label(conditions, v)) },
 		"part": func(v Set, show, color string, p Part) any {
@@ -141,7 +143,7 @@ func parsePages(language string) (map[string]*template.Template, error) {
 	}
 	read := func(file string) (string, error) {
 		source, err := webFiles.ReadFile(file)
-		if err != nil || language == german {
+		if err != nil || language == english {
 			return string(source), err
 		}
 		translated, err := translatePage(string(source))
@@ -324,11 +326,11 @@ func (s *server) wrap(allowed func(*User) bool, h handler, prepare func(http.Res
 			}
 			if !allowed(u) {
 				slog.WarnContext(r.Context(), "access denied", "user", u.ID, "method", r.Method, "path", r.URL.Path)
-				err = userError{http.StatusForbidden, "Dafür fehlt dir die Berechtigung."}
+				err = userError{http.StatusForbidden, "You are not allowed to do this."}
 			}
 		}
 		if err == nil && formErr != nil {
-			err = badRequest("Das Formular ist unvollständig oder zu gross.")
+			err = badRequest("The form is incomplete or too large.")
 		}
 		if err == nil {
 			err = h(w, r, u)
@@ -370,22 +372,24 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, u *User, err error
 	switch {
 	case errors.As(err, &ue):
 	case errors.Is(err, errNotFound):
-		ue = userError{http.StatusNotFound, "Das gibt es nicht (mehr)."}
+		ue = userError{http.StatusNotFound, "This does not exist (any more)."}
 	case errors.Is(err, errDuplicate):
-		ue = userError{http.StatusConflict, "Diesen Namen gibt es schon."}
+		ue = userError{http.StatusConflict, "This name is already taken."}
+	case errors.Is(err, errCounted):
+		ue = userError{http.StatusConflict, "Somebody else has counted this part in the meantime. Go back, reload the page and compare the numbers."}
 	case errors.Is(err, errInUse):
-		ue = userError{http.StatusConflict, "Hier sind noch Sets. Wähle, wohin sie umziehen."}
+		ue = userError{http.StatusConflict, "There are still sets here. Choose where to move them."}
 	case errors.Is(err, errLastAdmin):
-		ue = userError{http.StatusConflict, "Es muss mindestens ein Admin übrig bleiben."}
+		ue = userError{http.StatusConflict, "At least one admin must remain."}
 	case invalidText(err):
-		ue = userError{http.StatusBadRequest, "Die Eingabe enthält ungültige Zeichen."}
+		ue = userError{http.StatusBadRequest, "The input contains invalid characters."}
 	default:
 		if r.Context().Err() == nil {
 			slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		}
-		ue = userError{http.StatusInternalServerError, "Da ist etwas schiefgelaufen. Details stehen im Log."}
+		ue = userError{http.StatusInternalServerError, "Something went wrong. The log has the details."}
 	}
-	if err := s.render(w, r, u, ue.status, "error", "Fehler", ue.message); err != nil {
+	if err := s.render(w, r, u, ue.status, "error", "Error", ue.message); err != nil {
 		slog.ErrorContext(r.Context(), "cannot render error page", "error", err)
 	}
 }
@@ -439,7 +443,7 @@ func formID(r *http.Request, key string) (int64, error) {
 	}
 	id, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
-		return 0, badRequest("Ungültige Auswahl.")
+		return 0, badRequest("Invalid choice.")
 	}
 	return id, nil
 }
@@ -448,7 +452,7 @@ func formID(r *http.Request, key string) (int64, error) {
 func formQuery(r *http.Request) (string, error) {
 	q := strings.TrimSpace(r.FormValue("q"))
 	if utf8.RuneCountInString(q) > 200 {
-		return "", badRequest("Der Suchtext ist zu lang.")
+		return "", badRequest("The search text is too long.")
 	}
 	return q, nil
 }
@@ -456,7 +460,7 @@ func formQuery(r *http.Request) (string, error) {
 func formName(r *http.Request) (string, error) {
 	name := strings.TrimSpace(r.FormValue("name"))
 	if n := utf8.RuneCountInString(name); n == 0 || n > 60 {
-		return "", badRequest("Der Name muss 1 bis 60 Zeichen lang sein.")
+		return "", badRequest("The name must have 1 to 60 characters.")
 	}
 	return name, nil
 }
@@ -472,7 +476,7 @@ func formPassword(r *http.Request, key string) (string, error) {
 func formOption(r *http.Request, key string, options []option) (string, error) {
 	v := r.FormValue(key)
 	if label(options, v) == "" {
-		return "", badRequest("Ungültige Auswahl.")
+		return "", badRequest("Invalid choice.")
 	}
 	return v, nil
 }
@@ -498,7 +502,7 @@ func (s *server) setCookie(w http.ResponseWriter, token string, maxAge int) {
 func (s *server) startSession(w http.ResponseWriter, r *http.Request, u *User) error {
 	token, err := s.store.NewSession(r.Context(), u)
 	if errors.Is(err, errNotFound) {
-		return userError{http.StatusUnauthorized, "Das Passwort wurde gerade geändert. Melde dich neu an."}
+		return userError{http.StatusUnauthorized, "The password has just been changed. Sign in again."}
 	}
 	if err != nil {
 		return err
@@ -514,7 +518,7 @@ func (s *server) setupForm(w http.ResponseWriter, r *http.Request, u *User) erro
 	} else if n > 0 {
 		return redirect(w, r, "/")
 	}
-	return s.render(w, r, u, http.StatusOK, "setup", "Einrichten", minPassword)
+	return s.render(w, r, u, http.StatusOK, "setup", "Setup", minPassword)
 }
 
 func (s *server) checkSetupCode(r *http.Request, code string) error {
@@ -524,7 +528,7 @@ func (s *server) checkSetupCode(r *http.Request, code string) error {
 	}
 	code = strings.ToUpper(strings.TrimSpace(code))
 	if want == "" || subtle.ConstantTimeCompare([]byte(code), []byte(want)) != 1 {
-		return badRequest("Der Einrichtungscode stimmt nicht. Er steht im Log des Containers.")
+		return badRequest("The setup code is wrong. It is in the log of the container.")
 	}
 	return nil
 }
@@ -569,30 +573,30 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request, u *User) erro
 	} else if n == 0 {
 		return redirect(w, r, "/setup")
 	}
-	return s.render(w, r, nil, http.StatusOK, "login", "Anmelden", "")
+	return s.render(w, r, nil, http.StatusOK, "login", "Sign in", "")
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request, _ *User) error {
 	name, password := strings.TrimSpace(r.FormValue("name")), r.FormValue("password")
 	if len(name) > 240 || len(password) > 800 {
-		return badRequest("Name oder Passwort ist zu lang.")
+		return badRequest("Name or password is too long.")
 	}
 	select {
 	case s.waiting <- struct{}{}:
 		defer func() { <-s.waiting }()
 	default:
-		return userError{http.StatusServiceUnavailable, "Zu viele Anmeldungen gleichzeitig. Versuche es gleich nochmals."}
+		return userError{http.StatusServiceUnavailable, "Too many sign-ins at the same time. Try again in a moment."}
 	}
 	if ok, err := s.store.attemptLogin(r.Context(), name); err != nil {
 		return err
 	} else if !ok {
 		slog.WarnContext(r.Context(), "login blocked, too many attempts")
-		return s.render(w, r, nil, http.StatusTooManyRequests, "login", "Anmelden", "Zu viele Versuche. Warte eine Minute.")
+		return s.render(w, r, nil, http.StatusTooManyRequests, "login", "Sign in", "Too many attempts. Wait a minute.")
 	}
 	u, err := s.store.Authenticate(r.Context(), name, password)
 	if errors.Is(err, errNotFound) {
 		slog.WarnContext(r.Context(), "login failed") // without the name: people type passwords there
-		return s.render(w, r, nil, http.StatusUnauthorized, "login", "Anmelden", "Name oder Passwort stimmt nicht.")
+		return s.render(w, r, nil, http.StatusUnauthorized, "login", "Sign in", "Name or password is wrong.")
 	}
 	if err != nil {
 		return err
@@ -619,7 +623,7 @@ type accountData struct {
 }
 
 func (s *server) accountForm(w http.ResponseWriter, r *http.Request, u *User) error {
-	return s.render(w, r, u, http.StatusOK, "account", "Mein Konto", accountData{minPassword, languages})
+	return s.render(w, r, u, http.StatusOK, "account", "My account", accountData{minPassword, languages})
 }
 
 func (s *server) setLanguage(w http.ResponseWriter, r *http.Request, u *User) error {
@@ -638,12 +642,12 @@ func (s *server) confirm(r *http.Request, u *User, password string) (*User, erro
 	if ok, err := s.store.attemptLogin(r.Context(), u.Name); err != nil {
 		return nil, err
 	} else if !ok {
-		return nil, userError{http.StatusTooManyRequests, "Zu viele Versuche. Warte eine Minute."}
+		return nil, userError{http.StatusTooManyRequests, "Too many attempts. Wait a minute."}
 	}
 	known, err := s.store.Authenticate(r.Context(), u.Name, password)
 	if errors.Is(err, errNotFound) {
 		slog.WarnContext(r.Context(), "wrong password for a change", "user", u.ID)
-		return nil, badRequest("Das bisherige Passwort stimmt nicht.")
+		return nil, badRequest("The current password is wrong.")
 	}
 	if err != nil {
 		return nil, err
@@ -696,13 +700,13 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request, u *User) error {
 	if info, err := os.Stat(filepath.Join(s.data, beforeRestore)); err == nil {
 		previous = info.ModTime()
 	}
-	return s.render(w, r, u, http.StatusOK, "admin", "Verwaltung", adminData{users, roles, minPassword, updated, requested != "", previous})
+	return s.render(w, r, u, http.StatusOK, "admin", "Administration", adminData{users, roles, minPassword, updated, requested != "", previous})
 }
 
 func (s *server) updateCatalog(w http.ResponseWriter, r *http.Request, _ *User) error {
 	err := s.store.RequestCatalog(r.Context())
 	if errors.Is(err, errTooSoon) {
-		return userError{http.StatusConflict, "Der Katalog ist weniger als einen Tag alt. Öfter darf er nicht geladen werden."}
+		return userError{http.StatusConflict, "The catalog is less than a day old. It must not be loaded more often."}
 	}
 	if err != nil {
 		return err
@@ -752,7 +756,7 @@ func (s *server) setPassword(w http.ResponseWriter, r *http.Request, u *User) er
 		return err
 	}
 	if id == u.ID { // there the old password is needed
-		return badRequest("Dein eigenes Passwort änderst du unter «Mein Konto».")
+		return badRequest("Change your own password under “My account”.")
 	}
 	password, err := formPassword(r, "password")
 	if err != nil {
@@ -870,7 +874,7 @@ func (s *server) searchCatalog(w http.ResponseWriter, r *http.Request, u *User) 
 			d.Sets = d.Sets[:searchLimit]
 		}
 	}
-	return s.render(w, r, u, http.StatusOK, "search", "Set erfassen", d)
+	return s.render(w, r, u, http.StatusOK, "search", "Add a set", d)
 }
 
 func (s *server) addForm(w http.ResponseWriter, r *http.Request, u *User) error {
@@ -882,7 +886,7 @@ func (s *server) addForm(w http.ResponseWriter, r *http.Request, u *User) error 
 	if err != nil {
 		return err
 	}
-	return s.render(w, r, u, http.StatusOK, "add", "Set erfassen", setData{Set: Set{CatalogSet: c}, Locations: locations, Conditions: conditions})
+	return s.render(w, r, u, http.StatusOK, "add", "Add a set", setData{Set: Set{CatalogSet: c}, Locations: locations, Conditions: conditions})
 }
 
 // readSetForm reads the fields that belong to a physical set.
@@ -895,7 +899,7 @@ func readSetForm(r *http.Request, v *Set) (err error) {
 	}
 	v.Notes = strings.TrimSpace(r.FormValue("notes"))
 	if utf8.RuneCountInString(v.Notes) > 2000 {
-		return badRequest("Die Notiz darf höchstens 2000 Zeichen lang sein.")
+		return badRequest("The note can have at most 2000 characters.")
 	}
 	return nil
 }
@@ -903,7 +907,7 @@ func readSetForm(r *http.Request, v *Set) (err error) {
 // locationGone explains a set form that names a location deleted meanwhile.
 func locationGone(err error) error {
 	if errors.Is(err, errInUse) {
-		return badRequest("Diesen Standort gibt es nicht mehr.")
+		return badRequest("This location does not exist any more.")
 	}
 	return err
 }
@@ -980,7 +984,7 @@ func (s *server) listLocations(w http.ResponseWriter, r *http.Request, u *User) 
 	if err != nil {
 		return err
 	}
-	return s.render(w, r, u, http.StatusOK, "locations", "Standorte", locations)
+	return s.render(w, r, u, http.StatusOK, "locations", "Locations", locations)
 }
 
 func (s *server) addLocation(w http.ResponseWriter, r *http.Request, _ *User) error {

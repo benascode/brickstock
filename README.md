@@ -30,7 +30,7 @@
 
 An inventory of a family's LEGO® sets: which sets there are, in which condition
 and where they are kept. Brickstock is a small web app for home or the cloud.
-The user interface is in German and English.
+The user interface is in English and German.
 
 ## Contents
 
@@ -64,7 +64,8 @@ The user interface is in German and English.
 
 - Count the parts of a set, minifigures included, by picture and color.
 - Count together: everybody takes a color on their own phone and sees the counts of
-  the others within seconds.
+  the others within seconds. If two people count the same part, the app asks which
+  number is right.
 - Whatever is missing ends up in one list for all sets. Order it with a list for
   LEGO Pick a Brick and a BrickLink wanted list for what LEGO does not sell.
 - Parts on their way are not ordered twice. A delivery is booked on the sets.
@@ -73,7 +74,7 @@ The user interface is in German and English.
 
 - An account for everybody: children look and count parts, adults edit, admins
   manage accounts.
-- German or English, chosen in each account. Until then the browser decides.
+- English or German, chosen in each account. Until then the browser decides.
 - Made for phone and desktop, light and dark. With HTTPS it can be installed as an app.
 - Works offline. Only catalog updates, new pictures and new instructions need
   internet access.
@@ -210,7 +211,7 @@ see [HTTPS at home](#https-at-home).
    tofu apply -var-file=brickstock.tfvars
    ```
 
-3. Set it up. Run the same command again for updates and repairs:
+3. Set it up. Run the same command again for repairs and other settings:
 
    ```sh
    cd ../ansible
@@ -316,6 +317,7 @@ sudo systemctl start brickstock-files brickstock-backup brickstock-restore-test
 | `brickstock-files` | every hour a copy of the instructions and pictures |
 | `brickstock-restore-test` | every week a restore into a throwaway database, which must have the newest change |
 | `brickstock-heal` | every minute a restart of `web` or `caddy` if they hang |
+| `brickstock-update` | every night the newest release, see [Update](#update) |
 
 After a loss, on a new computer with the same files and `.env`:
 
@@ -353,6 +355,21 @@ docker compose up --detach
 
 Make a backup first. `migrate` updates the tables, there is no way back.
 
+A machine from the [automatic setup](#automatic-setup) does this by itself every night,
+`brickstock_auto_update: false` turns it off. It
+
+1. looks for the newest release with the same first number, such as 1.4.0 after 1.3.2,
+2. checks with `cosign` that the release workflow of this repository has built the image
+   from that tag,
+3. makes a backup,
+4. starts the new version with the Compose files and timers that belong to it.
+
+If the new version does not start or the machine is interrupted, the old one comes back and
+that release is skipped.
+`journalctl -u brickstock-update` shows what happened, `sudo systemctl start
+brickstock-update` looks for an update at once. A new first number needs something by
+hand, which this page then explains.
+
 ### Catalog
 
 The catalog is updated once a week. An admin can do it earlier, but not more
@@ -389,21 +406,18 @@ than once a day.
 - **Only sets you own:** instructions are never downloaded in bulk.
 - **Lists instead of orders:** the shops have no public ordering interface for
   this. You check the cart and pay there.
-- **One source for two languages:** the pages are written in German, English comes
+- **One source for two languages:** the pages are written in English, German comes
   from the dictionary in `language.go`. The app does not start if a text of a page
   is missing there.
 
 ## Limitations
 
-- The catalog is in English. Sets that you own get their German name from LEGO, if there
-  is one. Themes, parts and colors stay in English.
+- Names of parts are in English in both languages, as in the shops. Sets that you own get
+  their German name from LEGO, if there is one.
 - Common names of locations are translated, such as "Keller" (basement). Others stay as
   you entered them.
-- LEGO has no instructions online for some old sets. Upload a scan instead.
 - Printed parts and variants can have other numbers at BrickLink. The app lists
   them for a manual search.
-- If two people save the same position, the last number wins. They see each
-  other's counts, so take different colors.
 
 ## Development
 
@@ -439,6 +453,7 @@ code in `SETUP_CODE`. The CI workflow shows the steps.
 | --- | --- |
 | `go/cmd/brickstock/` | command line |
 | `go/internal/app/` | the app: catalog, instructions, parts, orders, languages, worker, backup, telemetry |
+| `go/internal/update/` | automatic update of a machine |
 | `go/internal/app/web/` | HTML templates, CSS and JavaScript |
 | `dockerfiles/Dockerfile` | image for amd64 and arm64, build context is the root |
 | `tofu/`, `ansible/` | VM on Proxmox VE and its setup |

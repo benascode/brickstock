@@ -1,17 +1,17 @@
 {{define "content"}}
-{{if and .Data .User.CanEdit}}<p><a class="button" href="/order">Fehlende Teile bestellen</a></p>{{end}}
+{{if and .Data .User.CanEdit}}<p><a class="button" href="/order">Order missing parts</a></p>{{end}}
 {{range .Data}}
 <h2><a href="{{.Set.URL}}/parts?show=missing">{{.Set.Name}}</a></h2>
-<p class="muted">{{.Set.Number}} · {{or (place .Set.Location) (t "Kein Standort")}} · {{.Pieces}} {{if eq .Pieces 1}}Teil fehlt{{else}}Teile fehlen{{end}}</p>
+<p class="muted">{{.Set.Number}} · {{or (place .Set.Location) (t "No location")}} · {{.Pieces}} {{if eq .Pieces 1}}part missing{{else}}parts missing{{end}}</p>
 <ul class="parts">
   {{range .Parts}}<li class="part">
     <span class="picture small"><img src="{{.PictureURL}}" alt="" loading="lazy"></span>
     <div><strong>{{.Missing}}× {{.Name}}</strong>
-    <p class="muted">{{.Color}} · {{.PartNum}}{{with .FigName}} · Minifigur {{.}}{{end}}</p>
-    {{if .Ordered}}<p>{{.Ordered}} unterwegs</p>{{end}}</div>
+    <p class="muted">{{color .Color}} · {{.PartNum}}{{with .FigName}} · Minifigure {{.}}{{end}}</p>
+    {{if .Ordered}}<p>{{.Ordered}} on the way</p>{{end}}</div>
   </li>{{end}}
 </ul>
 {{else}}
-<p>Es fehlt nichts. Fehlende Teile erscheinen hier, sobald du sie bei einem Set gezählt hast.</p>
+<p>Nothing is missing. Missing parts appear here as soon as you have counted them in a set.</p>
 {{end}}
 {{end}}

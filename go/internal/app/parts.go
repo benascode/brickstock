@@ -116,18 +116,37 @@ func (s *Store) Figs(ctx context.Context, setNum string) ([]Fig, error) {
 }
 
 // CountPart stores how many pieces of a position are there, at most the
-// quantity of the position.
-func (s *Store) CountPart(ctx context.Context, setID, partID int64, found int) error {
-	return changed(s.exec(ctx, `INSERT INTO part_counts (set_id, part_id, found)
-		SELECT s.id, p.id, least($1::bigint, p.quantity) FROM sets s JOIN set_parts p ON p.set_num = s.set_num
-		WHERE s.id = $2 AND p.id = $3
-		ON CONFLICT (set_id, part_id) DO UPDATE SET found = excluded.found`, found, setID, partID))
-}
-
-// UncountPart makes a position open again.
-func (s *Store) UncountPart(ctx context.Context, setID, partID int64) error {
-	_, err := s.exec(ctx, "DELETE FROM part_counts WHERE set_id = $1 AND part_id = $2", setID, partID)
-	return err
+// quantity of the position. A number below 0 makes it open again. It fails with
+// errCounted if the count is not the one that the person has seen (empty: open),
+// so nobody overwrites the count of somebody else.
+func (s *Store) CountPart(ctx context.Context, setID, partID int64, found int, seen string) error {
+	return s.tx(ctx, func(tx pgx.Tx) error { // one after the other
+		var quantity int
+		var now string
+		if err := tx.QueryRow(ctx, `SELECT p.quantity, coalesce(c.found::text, '')
+			FROM sets s JOIN set_parts p ON p.set_num = s.set_num
+			LEFT JOIN part_counts c ON c.set_id = s.id AND c.part_id = p.id
+			WHERE s.id = $1 AND p.id = $2`, setID, partID).Scan(&quantity, &now); err != nil {
+			return dbError(err)
+		}
+		wanted := ""
+		if found >= 0 {
+			found = min(found, quantity)
+			wanted = strconv.Itoa(found)
+		}
+		switch {
+		case now == wanted: // two people with the same number agree
+			return nil
+		case now != seen:
+			return errCounted
+		case wanted == "":
+			_, err := tx.Exec(ctx, "DELETE FROM part_counts WHERE set_id = $1 AND part_id = $2", setID, partID)
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO part_counts (set_id, part_id, found) VALUES ($1, $2, $3)
+			ON CONFLICT (set_id, part_id) DO UPDATE SET found = excluded.found`, setID, partID, found)
+		return err
+	})
 }
 
 // CountRest marks all open positions as complete. With fig or color only those
@@ -412,7 +431,7 @@ type partColor struct {
 	Open      int // pieces that are not counted yet
 }
 
-var shows = []option{{"", "Alle"}, {"open", "Offen"}, {"missing", "Fehlend"}}
+var shows = []option{{"", "All"}, {"open", "Open"}, {"missing", "Missing"}}
 
 func (s *server) listParts(w http.ResponseWriter, r *http.Request, u *User) error {
 	v, err := s.setOf(r)
@@ -450,7 +469,7 @@ func (s *server) listParts(w http.ResponseWriter, r *http.Request, u *User) erro
 			d.Figs = append(d.Figs, f)
 		}
 	}
-	return s.render(w, r, u, http.StatusOK, "parts", translate(languageOf(r, u), "Teile:")+" "+v.Name, d)
+	return s.render(w, r, u, http.StatusOK, "parts", translate(languageOf(r, u), "Parts:")+" "+v.Name, d)
 }
 
 func (s *server) progress(ctx context.Context, setID int64) (Progress, error) {
@@ -462,8 +481,9 @@ func (s *server) progress(ctx context.Context, setID int64) (Progress, error) {
 // count at the same time, so it has everything, not only the own change.
 type count struct {
 	Progress Progress       `json:"progress"`
-	Open     map[string]int `json:"open"`  // color: pieces that are not counted yet
-	Found    map[int64]int  `json:"found"` // position: pieces, only what is counted
+	Open     map[string]int `json:"open"`               // color: pieces that are not counted yet
+	Found    map[int64]int  `json:"found"`              // position: pieces, only what is counted
+	Conflict bool           `json:"conflict,omitempty"` // not saved, somebody else has counted the part
 }
 
 func (s *server) countOf(ctx context.Context, setID int64) (count, error) {
@@ -481,12 +501,16 @@ func (s *server) countOf(ctx context.Context, setID int64) (count, error) {
 	return c, err
 }
 
-func (s *server) sendCount(w http.ResponseWriter, r *http.Request, setID int64) error {
+func (s *server) sendCount(w http.ResponseWriter, r *http.Request, setID int64, conflict bool) error {
 	c, err := s.countOf(r.Context(), setID)
 	if err != nil {
 		return err
 	}
+	c.Conflict = conflict
 	w.Header().Set("Content-Type", "application/json")
+	if conflict {
+		w.WriteHeader(http.StatusConflict)
+	}
 	return json.NewEncoder(w).Encode(c)
 }
 
@@ -496,7 +520,7 @@ func (s *server) showCount(w http.ResponseWriter, r *http.Request, _ *User) erro
 	if err != nil {
 		return err
 	}
-	return s.sendCount(w, r, v.ID)
+	return s.sendCount(w, r, v.ID, false)
 }
 
 // countPart stores a count. The script of the page asks for JSON and updates
@@ -515,24 +539,26 @@ func (s *server) countPart(w http.ResponseWriter, r *http.Request, _ *User) erro
 		value = all
 	}
 	if value == "" && !r.PostForm.Has("found") {
-		return badRequest("Es fehlt eine Zahl.")
+		return badRequest("A number is missing.")
 	}
-	if value == "" {
-		err = s.store.UncountPart(r.Context(), v.ID, partID)
-	} else {
-		found, perr := strconv.Atoi(value)
-		if perr != nil || found < 0 {
-			return badRequest("Gib eine Zahl ab 0 ein.")
+	found := -1
+	if value != "" {
+		if found, err = strconv.Atoi(value); err != nil || found < 0 {
+			return badRequest("Enter a number of 0 or more.")
 		}
-		err = s.store.CountPart(r.Context(), v.ID, partID, found)
+	}
+	err = s.store.CountPart(r.Context(), v.ID, partID, found, r.PostForm.Get("seen"))
+	script := r.Header.Get("Accept") == "application/json"
+	if script && errors.Is(err, errCounted) {
+		return s.sendCount(w, r, v.ID, true)
 	}
 	if err != nil {
 		return err
 	}
-	if r.Header.Get("Accept") != "application/json" {
+	if !script {
 		return redirect(w, r, partsURL(v, r)+"#p"+strconv.FormatInt(partID, 10))
 	}
-	return s.sendCount(w, r, v.ID)
+	return s.sendCount(w, r, v.ID, false)
 }
 
 // partsURL returns to the part list with the filter that was active.
@@ -617,5 +643,5 @@ func (s *server) listMissing(w http.ResponseWriter, r *http.Request, u *User) er
 		}
 		list = append(list, m)
 	}
-	return s.render(w, r, u, http.StatusOK, "missing", "Fehlende Teile", list)
+	return s.render(w, r, u, http.StatusOK, "missing", "Missing parts", list)
 }

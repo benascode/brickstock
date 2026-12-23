@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"brickstock/internal/update"
 )
 
 const usage = `usage: brickstock <command>
@@ -27,6 +29,7 @@ const usage = `usage: brickstock <command>
   backup          write a backup to standard output
   restore         read a backup from standard input into an empty installation
   health          check the web process on this host
+  update          update a machine that Ansible has set up, needs root
 
 Settings are environment variables:
 
@@ -51,12 +54,15 @@ func Run(args []string) error {
 	switch command {
 	case "health":
 		return checkHealth(addr)
-	case "web", "worker", "worker -once", "migrate", "backup", "restore":
+	case "web", "worker", "worker -once", "migrate", "backup", "restore", "update":
 	default:
 		return errors.New(usage)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if command == "update" {
+		return update.Run(ctx)
+	}
 	store, err := openStore(ctx, os.Getenv("DATABASE_URL"))
 	if err != nil {
 		return err

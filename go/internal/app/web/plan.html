@@ -1,30 +1,30 @@
 {{define "content"}}{{$d := .Data}}
-<p><a href="/orders">Bisherige Bestellungen</a></p>
-{{if not $d.Sets}}<p>Es gibt nichts zu bestellen. Zähle zuerst die Teile eines Sets. Was schon bestellt ist, erscheint hier nicht mehr.</p>
+<p><a href="/orders">Previous orders</a></p>
+{{if not $d.Sets}}<p>There is nothing to order. Count the parts of a set first. What is already ordered does not appear here.</p>
 {{else}}
 <form method="get" class="card">
-  <fieldset><legend>Für welche Sets?</legend>
+  <fieldset><legend>For which sets?</legend>
   {{range $d.Sets}}<label class="check"><input type="checkbox" name="set" value="{{.ID}}"{{if .Selected}} checked{{end}}> {{.Name}} ({{.Pieces}})</label>{{end}}
   </fieldset>
-  <button class="secondary">Auswahl übernehmen</button>
+  <button class="secondary">Apply selection</button>
 </form>
 {{if $d.LEGO}}
 <h2>LEGO Pick a Brick</h2>
-<p>{{len $d.LEGO}} verschiedene Teile haben eine LEGO-Nummer. Ob LEGO sie noch verkauft, zeigt sich beim Hochladen der Liste.</p>
+<p>{{len $d.LEGO}} different parts have a LEGO number. You see whether LEGO still sells them when you upload the list.</p>
 <form method="post" action="/orders"><input type="hidden" name="supplier" value="lego">
   {{range $d.Sets}}{{if .Selected}}<input type="hidden" name="set" value="{{.ID}}">{{end}}{{end}}
-  <button>Bestellung für LEGO vorbereiten</button></form>
+  <button>Prepare order for LEGO</button></form>
 {{template "positions" $d.LEGO}}
 {{end}}
 {{if $d.BrickLink}}
 <h2>BrickLink</h2>
-<p>{{len $d.BrickLink}} verschiedene Teile gibt es bei LEGO nicht. {{if $d.LEGO}}Bestelle am besten zuerst bei LEGO: Was dort fehlt, kommt noch hier dazu.{{end}}</p>
+<p>{{len $d.BrickLink}} different parts are not available at LEGO. {{if $d.LEGO}}Order at LEGO first: what is missing there is added here.{{end}}</p>
 <form method="post" action="/orders"><input type="hidden" name="supplier" value="bricklink">
   {{range $d.Sets}}{{if .Selected}}<input type="hidden" name="set" value="{{.ID}}">{{end}}{{end}}
-  <button>Bestellung für BrickLink vorbereiten</button></form>
+  <button>Prepare order for BrickLink</button></form>
 {{template "positions" $d.BrickLink}}
 {{end}}
-{{if $d.Unavailable}}<form method="post" action="/order/retry"><p class="muted">Einige Teile waren bei LEGO nicht erhältlich. Das Angebot ändert sich.</p>
-<button class="secondary">Wieder bei LEGO versuchen</button></form>{{end}}
+{{if $d.Unavailable}}<form method="post" action="/order/retry"><p class="muted">Some parts were not available at LEGO. The offer changes.</p>
+<button class="secondary">Try LEGO again</button></form>{{end}}
 {{end}}
 {{end}}

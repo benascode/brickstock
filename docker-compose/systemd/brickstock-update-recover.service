@@ -1,0 +1,18 @@
+[Unit]
+Description=Go back if an update of brickstock was interrupted
+ConditionPathExists=/opt/brickstock/docker-compose/.updating
+After=docker.service
+RequiresMountsFor=/srv/brickstock-backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/brickstock/docker-compose
+Environment=HOME=/root
+ExecStart=/usr/bin/flock /run/brickstock-update.lock /usr/local/lib/brickstock update
+ExecStopPost=/usr/bin/systemctl start --no-block brickstock-heal.timer brickstock-files.timer brickstock-backup.timer brickstock-restore-test.timer
+# Killed: the second start goes back to the old version.
+Restart=on-abnormal
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

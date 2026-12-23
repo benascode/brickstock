@@ -1,4 +1,14 @@
 ---
+# With the automatic update, a release brings its own files and settings.
+- name: Look for the updater
+  ansible.builtin.stat:
+    path: /usr/local/lib/brickstock
+  register: app_updater
+
+- name: Decide who installs new versions
+  ansible.builtin.set_fact:
+    app_updates_itself: "{{ brickstock_auto_update and app_updater.stat.exists and brickstock_image_archive | length == 0 }}"
+
 - name: Create the folder of the app
   ansible.builtin.file:
     path: /opt/brickstock/docker-compose
@@ -6,6 +16,7 @@
     mode: "0755"
 
 - name: Copy the Compose files
+  when: not app_updates_itself
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../docker-compose/{{ item }}"
     dest: "/opt/brickstock/docker-compose/{{ item }}"
@@ -30,7 +41,7 @@
     line: "{{ item.key }}={{ item.value }}"
     mode: "0600"
   diff: false # shows the password
-  loop: "{{ app_settings | dict2items }}"
+  loop: "{{ app_settings | dict2items | rejectattr('key', 'equalto', 'BRICKSTOCK_VERSION' if brickstock_image_archive | length == 0 else '') }}"
   vars:
     app_settings:
       BRICKSTOCK_DOMAIN: "{{ brickstock_domain }}"
@@ -58,7 +69,36 @@
   ansible.builtin.command:
     cmd: docker compose pull --quiet
     chdir: /opt/brickstock/docker-compose
+  environment: "{{ {} if app_updates_itself else {'BRICKSTOCK_VERSION': brickstock_version} }}"
   changed_when: false
+
+- name: Use only an image whose origin is proven
+  when: brickstock_image_archive | length == 0 and not app_updates_itself
+  block:
+    - name: Look up the image
+      ansible.builtin.command: docker image inspect --format {{ '{{index .RepoDigests 0}}' | quote }} ghcr.io/benascode/brickstock:{{ brickstock_version }}
+      register: app_image
+      changed_when: false
+
+    - name: Check that the release workflow has built it
+      ansible.builtin.command:
+        argv:
+          - cosign
+          - verify-attestation
+          - --new-bundle-format
+          - --type=https://slsa.dev/provenance/v1
+          - --certificate-oidc-issuer=https://token.actions.githubusercontent.com
+          - --certificate-identity-regexp=^https://github\.com/benascode/brickstock/\.github/workflows/release\.yml@refs/tags/v[0-9.]+$
+          - "{{ app_image.stdout }}"
+      changed_when: false
+
+    - name: Write down exactly this image
+      ansible.builtin.lineinfile:
+        path: /opt/brickstock/docker-compose/.env
+        regexp: "^BRICKSTOCK_VERSION="
+        line: "BRICKSTOCK_VERSION={{ brickstock_version }}@{{ app_image.stdout | split('@') | last }}"
+        mode: "0600"
+      diff: false # shows the password
 
 # A failed restore leaves no database behind, so the next run tries again instead
 # of starting with an empty one.
@@ -107,17 +147,28 @@
   changed_when: "' Created' in app_up.stderr or ' Recreated' in app_up.stderr"
 
 - name: Restart Caddy with new settings
-  when: app_files.results | selectattr('item', 'equalto', 'Caddyfile') | selectattr('changed') | list | length > 0
+  when: app_files is changed and app_files.results | selectattr('item', 'equalto', 'Caddyfile') | selectattr('changed') | list | length > 0
   ansible.builtin.command:
     cmd: docker compose restart caddy
     chdir: /opt/brickstock/docker-compose
   changed_when: true
 
 - name: Copy the timers
+  when: not app_updates_itself
   ansible.builtin.copy:
     src: "{{ playbook_dir }}/../docker-compose/systemd/"
     dest: /etc/systemd/system/
     mode: "0644"
+
+# Last: with this file, the files above are no longer the task of Ansible.
+- name: Copy the updater from the image
+  when: brickstock_auto_update and brickstock_image_archive | length == 0 and not app_updates_itself
+  ansible.builtin.shell:
+    cmd: >-
+      id=$(docker create {{ app_image.stdout }}) &&
+      docker cp "$id":/brickstock /usr/local/lib/brickstock;
+      copied=$?; docker rm --volumes "$id" && exit $copied
+    creates: /usr/local/lib/brickstock
 
 - name: Start the timers
   ansible.builtin.systemd_service:
@@ -126,6 +177,19 @@
     state: started
     daemon_reload: true
   loop: [backup, files, restore-test, heal]
+
+- name: Update every night
+  ansible.builtin.systemd_service:
+    name: brickstock-update.timer
+    enabled: "{{ app_nightly }}"
+    state: "{{ 'started' if app_nightly else 'stopped' }}"
+  vars:
+    app_nightly: "{{ brickstock_auto_update and brickstock_image_archive | length == 0 }}"
+
+- name: Go back after an interrupted update
+  ansible.builtin.systemd_service:
+    name: brickstock-update-recover.service
+    enabled: true
 
 - name: Make the first backup
   ansible.builtin.systemd_service:

@@ -108,7 +108,7 @@ test("a backup brings everything back", async ({ browser }) => {
 test("two people count different colors", async ({ browser }) => {
   const [anna, ben] = await Promise.all([1, 2].map(async () => (await browser.newContext({ storageState: session })).newPage()));
   await anna.goto("/sets/1/parts");
-  await anna.getByRole("link", { name: /^Red/ }).click();
+  await anna.getByRole("link", { name: /^Rot/ }).click();
   await ben.goto("/sets/1/parts?color=Blue");
   await expect(anna.locator(".part")).toHaveCount(3);
   await expect(ben.locator(".part")).toHaveCount(1);
@@ -132,6 +132,24 @@ test("two people count different colors", async ({ browser }) => {
   const brick = ben.locator(".part", { hasText: "Brick 2 x 2" });
   await expect(brick).toHaveAttribute("data-state", "complete");
   await expect(brick.getByLabel("Gefunden")).toHaveValue("6");
+
+  // Ben does not overwrite the new count of Anna without knowing it.
+  const count = anna.locator(".part", { hasText: "Brick 2 x 2" }).getByLabel("Gefunden");
+  await brick.getByLabel("Gefunden").fill("5");
+  await count.fill("4");
+  await count.press("Enter");
+  await expect(anna.getByRole("status")).toContainText("Gespeichert");
+  await expect(ben.locator('[data-progress="missing"]')).toHaveText("3");
+  await brick.getByLabel("Gefunden").press("Enter");
+  await expect(brick.getByRole("alert")).toContainText("Die neue Zahl: 4.");
+  await expect(brick.getByLabel("Gefunden")).toHaveValue("5");
+  await brick.getByLabel("Gefunden").press("Enter");
+  await expect(brick.getByRole("alert")).toBeHidden();
+  await count.blur(); // the page leaves a field alone while somebody is in it
+  await expect(count).toHaveValue("5");
+  await count.fill("6");
+  await count.press("Enter");
+  await expect(brick).toHaveAttribute("data-state", "complete");
 
   // The rest of a figure is only the part in the chosen color.
   await anna.getByRole("button", { name: "Rest ist da" }).click();
