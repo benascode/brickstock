@@ -3,16 +3,19 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"html/template"
 	"io/fs"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -22,10 +25,27 @@ import (
 //go:embed web
 var webFiles embed.FS
 
+// assets are the files that everybody may load.
+var assets = []string{"style.css", "app.js", "rubik.woff2", "favicon.ico", "favicon.svg", "icon.svg", "icon-192.png", "icon-512.png", "app.webmanifest"}
+
+// assetVersion changes with the content, so that browsers can keep the files.
+var assetVersion = func() string {
+	h := sha256.New()
+	for _, name := range assets {
+		b, err := webFiles.ReadFile("web/" + name)
+		if err != nil {
+			panic(err)
+		}
+		_, _ = h.Write(b)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:12]
+}()
+
 const (
 	cookieName  = "brickstock_session"
 	searchLimit = 50
 	maxForm     = 1 << 20
+	maxBackup   = 20 << 30
 )
 
 type option struct{ Value, Label string }
@@ -55,27 +75,40 @@ func (e userError) Error() string { return e.message }
 func badRequest(message string) error { return userError{http.StatusBadRequest, message} }
 
 type server struct {
-	store     *Store
-	catalog   *Catalog
-	library   *Library
-	data      string // folder of the database and files
-	https     bool
-	setupCode string // needed to create the first account
-	logins    throttle
-	waiting   chan struct{} // limits parallel logins
-	pages     map[string]*template.Template
+	store   *Store
+	catalog *Catalog
+	library *Library
+	data    string // folder of the database and files
+	https   bool
+	waiting chan struct{}                            // limits parallel logins
+	pages   map[string]map[string]*template.Template // language and name
 }
 
 func newServer(store *Store, catalog *Catalog, library *Library, data string, https bool) (*server, error) {
-	s := &server{store: store, catalog: catalog, library: library, data: data, https: https, setupCode: rand.Text()[:12], waiting: make(chan struct{}, 32), pages: map[string]*template.Template{}}
+	s := &server{store: store, catalog: catalog, library: library, data: data, https: https, waiting: make(chan struct{}, 32), pages: map[string]map[string]*template.Template{}}
+	for _, language := range []string{german, english} {
+		pages, err := parsePages(language)
+		if err != nil {
+			return nil, fmt.Errorf("language %s: %w", language, err)
+		}
+		s.pages[language] = pages
+	}
+	return s, nil
+}
+
+func parsePages(language string) (map[string]*template.Template, error) {
+	t := func(text string) string { return translate(language, text) }
 	funcs := template.FuncMap{
-		"condition": func(v string) string { return label(conditions, v) },
-		"part": func(v Set, show string, p Part) any {
+		"t":         t,
+		"language":  func() string { return language },
+		"place":     func(name string) string { return placeName(language, name) },
+		"condition": func(v string) string { return t(label(conditions, v)) },
+		"part": func(v Set, show, color string, p Part) any {
 			return struct {
-				Set  Set
-				Show string
-				Part Part
-			}{v, show, p}
+				Set         Set
+				Show, Color string
+				Part        Part
+			}{v, show, color, p}
 		},
 		"position": func(p Position, selectable bool) any {
 			return struct {
@@ -83,30 +116,67 @@ func newServer(store *Store, catalog *Catalog, library *Library, data string, ht
 				Select   bool
 			}{p, selectable}
 		},
-		"supplier": func(v string) string { return label(suppliers, v) },
+		"partslink": partsLink,
+		"supplier":  func(v string) string { return t(label(suppliers, v)) },
 		"sets": func(n int) string {
 			if n == 1 {
 				return "1 Set"
 			}
 			return strconv.Itoa(n) + " Sets"
 		},
-		"date": func(t time.Time) string { return t.Local().Format("02.01.2006") },
+		"asset": func(name string) string { return "/" + name + "?v=" + assetVersion },
+		"date": func(d time.Time) string {
+			if language == english {
+				return d.Local().Format("2 Jan 2006")
+			}
+			return d.Local().Format("02.01.2006")
+		},
+		"megabytes": func(i Instruction) string {
+			if language == english {
+				return strings.Replace(i.Megabytes(), ",", ".", 1)
+			}
+			return i.Megabytes()
+		},
+		"instructiontitle": func(i Instruction) string { return instructionTitle(language, i) },
+	}
+	read := func(file string) (string, error) {
+		source, err := webFiles.ReadFile(file)
+		if err != nil || language == german {
+			return string(source), err
+		}
+		translated, err := translatePage(string(source))
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", file, err)
+		}
+		return translated, nil
+	}
+	layout, err := read("web/layout.html")
+	if err != nil {
+		return nil, err
 	}
 	files, err := fs.Glob(webFiles, "web/*.html")
 	if err != nil {
 		return nil, err
 	}
+	pages := map[string]*template.Template{}
 	for _, f := range files {
 		if f == "web/layout.html" {
 			continue
 		}
-		t, err := template.New("").Funcs(funcs).ParseFS(webFiles, "web/layout.html", f)
+		source, err := read(f)
 		if err != nil {
 			return nil, err
 		}
-		s.pages[strings.TrimSuffix(strings.TrimPrefix(f, "web/"), ".html")] = t
+		page, err := template.New("").Funcs(funcs).Parse(layout)
+		if err != nil {
+			return nil, err
+		}
+		if page, err = page.Parse(source); err != nil {
+			return nil, fmt.Errorf("%s: %w", f, err)
+		}
+		pages[strings.TrimSuffix(strings.TrimPrefix(f, "web/"), ".html")] = page
 	}
-	return s, nil
+	return pages, nil
 }
 
 type handler func(w http.ResponseWriter, r *http.Request, u *User) error
@@ -119,9 +189,26 @@ func (s *server) Handler() http.Handler {
 			http.Error(w, "database unavailable", http.StatusServiceUnavailable)
 		}
 	})
-	for _, name := range []string{"style.css", "icon.svg", "app.js"} {
+	// The same address as in the page, so that the font is loaded only once.
+	styles, err := webFiles.ReadFile("web/style.css")
+	if err != nil {
+		panic(err)
+	}
+	styles = bytes.ReplaceAll(styles, []byte("rubik.woff2"), []byte("rubik.woff2?v="+assetVersion))
+	for _, name := range assets {
 		mux.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-cache")
+			if r.URL.Query().Get("v") == assetVersion {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
+			if strings.HasSuffix(name, ".webmanifest") {
+				w.Header().Set("Content-Type", "application/manifest+json")
+			}
+			if name == "style.css" {
+				w.Header().Set("Content-Type", "text/css; charset=utf-8")
+				_, _ = w.Write(styles)
+				return
+			}
 			http.ServeFileFS(w, r, webFiles, "web/"+name)
 		})
 	}
@@ -129,6 +216,7 @@ func (s *server) Handler() http.Handler {
 	anyone := func(*User) bool { return true }
 	mux.Handle("GET /setup", s.handle(nil, s.setupForm))
 	mux.Handle("POST /setup", s.handle(nil, s.setup))
+	mux.Handle("POST /setup/restore", s.handleUpload(nil, maxBackup, s.setupRestore))
 	mux.Handle("GET /login", s.handle(nil, s.loginForm))
 	mux.Handle("POST /login", s.handle(nil, s.login))
 	mux.Handle("POST /logout", s.handle(nil, s.logout))
@@ -140,9 +228,11 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("GET /pictures/{key}", s.handle(anyone, s.picture))
 	mux.Handle("GET /missing", s.handle(anyone, s.listMissing))
 	mux.Handle("GET /sets/{id}/parts", s.handle(anyone, s.listParts))
+	mux.Handle("GET /sets/{id}/count", s.handle(anyone, s.showCount))
 	mux.Handle("POST /sets/{id}/parts/{part}", s.handle(anyone, s.countPart))
 	mux.Handle("POST /sets/{id}/figs/{fig}", s.handle(anyone, s.countFig))
 	mux.Handle("GET /account", s.handle(anyone, s.accountForm))
+	mux.Handle("POST /account/language", s.handle(anyone, s.setLanguage))
 	mux.Handle("POST /account", s.handle(anyone, s.changePassword))
 
 	mux.Handle("GET /add", s.handle((*User).CanEdit, s.searchCatalog))
@@ -151,7 +241,7 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("POST /sets/{id}", s.handle((*User).CanEdit, s.updateSet))
 	mux.Handle("POST /sets/{id}/delete", s.handle((*User).CanEdit, s.deleteSet))
 	mux.Handle("POST /sets/{id}/instructions/search", s.handle((*User).CanEdit, s.searchInstructions))
-	mux.Handle("POST /sets/{id}/instructions/upload", s.handleUpload((*User).CanEdit, s.uploadInstruction))
+	mux.Handle("POST /sets/{id}/instructions/upload", s.handleUpload((*User).CanEdit, maxInstruction, s.uploadInstruction))
 	mux.Handle("POST /sets/{id}/instructions/{instruction}/delete", s.handle((*User).CanEdit, s.deleteInstruction))
 	mux.Handle("POST /sets/{id}/count", s.handle((*User).CanEdit, s.countRest))
 	mux.Handle("POST /sets/{id}/reset", s.handle((*User).CanEdit, s.resetCount))
@@ -163,7 +253,7 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("GET /orders/{id}/lego/{list}", s.handle((*User).CanEdit, s.legoList))
 	mux.Handle("GET /orders/{id}/bricklink", s.handle((*User).CanEdit, s.brickLinkList))
 	mux.Handle("POST /orders/{id}/items", s.handle((*User).CanEdit, s.updateOrder))
-	mux.Handle("POST /orders/{id}/unavailable", s.handleUpload((*User).CanEdit, s.readUnavailable))
+	mux.Handle("POST /orders/{id}/unavailable", s.handleUpload((*User).CanEdit, maxInstruction, s.readUnavailable))
 	mux.Handle("POST /orders/{id}/delete", s.handle((*User).CanEdit, s.deleteOrder))
 	mux.Handle("GET /locations", s.handle((*User).CanEdit, s.listLocations))
 	mux.Handle("POST /locations", s.handle((*User).CanEdit, s.addLocation))
@@ -171,6 +261,8 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("POST /locations/{id}/delete", s.handle((*User).CanEdit, s.deleteLocation))
 
 	mux.Handle("GET /admin/backup", s.handle((*User).IsAdmin, s.backup))
+	mux.Handle("GET /admin/backup/previous", s.handle((*User).IsAdmin, s.previousBackup))
+	mux.Handle("POST /admin/restore", s.handleUpload((*User).IsAdmin, maxBackup, s.restoreBackup))
 	mux.Handle("GET /admin", s.handle((*User).IsAdmin, s.admin))
 	mux.Handle("POST /admin/catalog", s.handle((*User).IsAdmin, s.updateCatalog))
 	mux.Handle("POST /admin/users", s.handle((*User).IsAdmin, s.addUser))
@@ -178,7 +270,23 @@ func (s *server) Handler() http.Handler {
 	mux.Handle("POST /admin/users/{id}/password", s.handle((*User).IsAdmin, s.setPassword))
 	mux.Handle("POST /admin/users/{id}/delete", s.handle((*User).IsAdmin, s.deleteUser))
 
-	return http.NewCrossOriginProtection().Handler(mux)
+	return observe(s.protect(http.NewCrossOriginProtection().Handler(mux)))
+}
+
+// protect sets the headers that apply to all answers.
+func (s *server) protect(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		head := w.Header()
+		head.Set("X-Content-Type-Options", "nosniff")
+		head.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+		head.Set("Referrer-Policy", "same-origin")
+		head.Set("Cross-Origin-Opener-Policy", "same-origin")
+		head.Set("Cross-Origin-Resource-Policy", "same-origin")
+		if s.https {
+			head.Set("Strict-Transport-Security", "max-age=31536000")
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // handle wraps a handler with the login check and error pages. A nil allowed
@@ -192,9 +300,9 @@ func (s *server) handle(allowed func(*User) bool, h handler) http.Handler {
 
 // handleUpload is handle for file uploads. The handler reads the body itself:
 // nothing of it may be read, let alone kept in memory, before the login check.
-func (s *server) handleUpload(allowed func(*User) bool, h handler) http.Handler {
+func (s *server) handleUpload(allowed func(*User) bool, limit int64, h handler) http.Handler {
 	return s.wrap(allowed, h, func(w http.ResponseWriter, r *http.Request) error {
-		r.Body = http.MaxBytesReader(w, r.Body, maxInstruction)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		return nil
 	})
 }
@@ -202,21 +310,20 @@ func (s *server) handleUpload(allowed func(*User) bool, h handler) http.Handler 
 func (s *server) wrap(allowed func(*User) bool, h handler, prepare func(http.ResponseWriter, *http.Request) error) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		head := w.Header()
-		head.Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-		head.Set("X-Content-Type-Options", "nosniff")
-		head.Set("Referrer-Policy", "same-origin")
 		head.Set("Cache-Control", "no-store")
 
 		// FormValue ignores errors: half a form could clear fields. Read the form
 		// before the login check, so a slow request cannot outlive its rights.
 		formErr := prepare(w, r)
 		u, err := s.currentUser(r)
+		r = r.WithContext(context.WithValue(r.Context(), languageKey{}, languageOf(r, u)))
 		if err == nil && allowed != nil {
 			if u == nil {
 				s.toLogin(w, r)
 				return
 			}
 			if !allowed(u) {
+				slog.WarnContext(r.Context(), "access denied", "user", u.ID, "method", r.Method, "path", r.URL.Path)
 				err = userError{http.StatusForbidden, "Dafür fehlt dir die Berechtigung."}
 			}
 		}
@@ -239,7 +346,7 @@ func allowSlow(w http.ResponseWriter) error {
 }
 
 func (s *server) currentUser(r *http.Request) (*User, error) {
-	c, err := r.Cookie(cookieName)
+	c, err := r.Cookie(s.cookieName())
 	if err != nil {
 		return nil, nil
 	}
@@ -270,26 +377,39 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, u *User, err error
 		ue = userError{http.StatusConflict, "Hier sind noch Sets. Wähle, wohin sie umziehen."}
 	case errors.Is(err, errLastAdmin):
 		ue = userError{http.StatusConflict, "Es muss mindestens ein Admin übrig bleiben."}
+	case invalidText(err):
+		ue = userError{http.StatusBadRequest, "Die Eingabe enthält ungültige Zeichen."}
 	default:
 		if r.Context().Err() == nil {
-			slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+			slog.ErrorContext(r.Context(), "request failed", "method", r.Method, "path", r.URL.Path, "error", err)
 		}
 		ue = userError{http.StatusInternalServerError, "Da ist etwas schiefgelaufen. Details stehen im Log."}
 	}
-	if err := s.render(w, u, ue.status, "error", "Fehler", ue.message); err != nil {
-		slog.Error("cannot render error page", "error", err)
+	if err := s.render(w, r, u, ue.status, "error", "Fehler", ue.message); err != nil {
+		slog.ErrorContext(r.Context(), "cannot render error page", "error", err)
 	}
 }
 
 type page struct {
-	Title string
-	User  *User
-	Data  any
+	Title   string
+	Section string // see sections
+	User    *User
+	Data    any
 }
 
-func (s *server) render(w http.ResponseWriter, u *User, status int, name, title string, data any) error {
+// sections maps pages to the entry of the main menu they belong to.
+var sections = map[string]string{
+	"sets": "sets", "set": "sets", "parts": "sets", "missing": "missing", "search": "add", "add": "add",
+	"plan": "orders", "orders": "orders", "order": "orders", "locations": "more", "admin": "more", "account": "more",
+}
+
+func (s *server) render(w http.ResponseWriter, r *http.Request, u *User, status int, name, title string, data any) error {
+	language := languageOf(r, u)
+	if name != "set" { // the name of a set stays
+		title = translate(language, title)
+	}
 	var buf bytes.Buffer
-	if err := s.pages[name].ExecuteTemplate(&buf, "layout", page{title, u, data}); err != nil {
+	if err := s.pages[language][name].ExecuteTemplate(&buf, "layout", page{title, sections[name], u, data}); err != nil {
 		return err
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -344,7 +464,7 @@ func formName(r *http.Request) (string, error) {
 func formPassword(r *http.Request, key string) (string, error) {
 	p := r.FormValue(key)
 	if n := utf8.RuneCountInString(p); n < minPassword || n > 200 {
-		return "", badRequest("Das Passwort muss mindestens " + strconv.Itoa(minPassword) + " Zeichen lang sein.")
+		return "", badRequest(passwordLength)
 	}
 	return p, nil
 }
@@ -359,9 +479,18 @@ func formOption(r *http.Request, key string, options []option) (string, error) {
 
 // Login and accounts
 
+// cookieName makes browsers refuse the cookie from other hosts and without
+// HTTPS, where that is possible.
+func (s *server) cookieName() string {
+	if s.https {
+		return "__Host-" + cookieName
+	}
+	return cookieName
+}
+
 func (s *server) setCookie(w http.ResponseWriter, token string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{ //nolint:gosec // G124: at home the app may run without HTTPS
-		Name: cookieName, Value: token, Path: "/", MaxAge: maxAge,
+		Name: s.cookieName(), Value: token, Path: "/", MaxAge: maxAge,
 		HttpOnly: true, Secure: s.https, SameSite: http.SameSiteLaxMode,
 	})
 }
@@ -374,6 +503,7 @@ func (s *server) startSession(w http.ResponseWriter, r *http.Request, u *User) e
 	if err != nil {
 		return err
 	}
+	slog.InfoContext(r.Context(), "logged in", "user", u.ID)
 	s.setCookie(w, token, int(sessionLifetime.Seconds()))
 	return redirect(w, r, "/")
 }
@@ -384,13 +514,31 @@ func (s *server) setupForm(w http.ResponseWriter, r *http.Request, u *User) erro
 	} else if n > 0 {
 		return redirect(w, r, "/")
 	}
-	return s.render(w, u, http.StatusOK, "setup", "Einrichten", minPassword)
+	return s.render(w, r, u, http.StatusOK, "setup", "Einrichten", minPassword)
+}
+
+func (s *server) checkSetupCode(r *http.Request, code string) error {
+	want, err := s.store.SetupCode(r.Context())
+	if err != nil {
+		return err
+	}
+	code = strings.ToUpper(strings.TrimSpace(code))
+	if want == "" || subtle.ConstantTimeCompare([]byte(code), []byte(want)) != 1 {
+		return badRequest("Der Einrichtungscode stimmt nicht. Er steht im Log des Containers.")
+	}
+	return nil
 }
 
 func (s *server) setup(w http.ResponseWriter, r *http.Request, _ *User) error {
-	code := strings.ToUpper(strings.TrimSpace(r.FormValue("code")))
-	if subtle.ConstantTimeCompare([]byte(code), []byte(s.setupCode)) != 1 {
-		return badRequest("Der Einrichtungscode stimmt nicht. Er steht im Log des Containers.")
+	want, err := s.store.SetupCode(r.Context())
+	if err != nil {
+		return err
+	}
+	if want == "" { // there is an account
+		return redirect(w, r, "/login")
+	}
+	if err := s.checkSetupCode(r, r.FormValue("code")); err != nil {
+		return err
 	}
 	name, err := formName(r)
 	if err != nil {
@@ -421,7 +569,7 @@ func (s *server) loginForm(w http.ResponseWriter, r *http.Request, u *User) erro
 	} else if n == 0 {
 		return redirect(w, r, "/setup")
 	}
-	return s.render(w, nil, http.StatusOK, "login", "Anmelden", "")
+	return s.render(w, r, nil, http.StatusOK, "login", "Anmelden", "")
 }
 
 func (s *server) login(w http.ResponseWriter, r *http.Request, _ *User) error {
@@ -435,22 +583,28 @@ func (s *server) login(w http.ResponseWriter, r *http.Request, _ *User) error {
 	default:
 		return userError{http.StatusServiceUnavailable, "Zu viele Anmeldungen gleichzeitig. Versuche es gleich nochmals."}
 	}
-	if !s.logins.attempt(name) {
-		return s.render(w, nil, http.StatusTooManyRequests, "login", "Anmelden", "Zu viele Versuche. Warte eine Minute.")
+	if ok, err := s.store.attemptLogin(r.Context(), name); err != nil {
+		return err
+	} else if !ok {
+		slog.WarnContext(r.Context(), "login blocked, too many attempts")
+		return s.render(w, r, nil, http.StatusTooManyRequests, "login", "Anmelden", "Zu viele Versuche. Warte eine Minute.")
 	}
 	u, err := s.store.Authenticate(r.Context(), name, password)
 	if errors.Is(err, errNotFound) {
-		return s.render(w, nil, http.StatusUnauthorized, "login", "Anmelden", "Name oder Passwort stimmt nicht.")
+		slog.WarnContext(r.Context(), "login failed") // without the name: people type passwords there
+		return s.render(w, r, nil, http.StatusUnauthorized, "login", "Anmelden", "Name oder Passwort stimmt nicht.")
 	}
 	if err != nil {
 		return err
 	}
-	s.logins.success(name)
+	if err := s.store.loginSucceeded(r.Context(), name); err != nil {
+		return err
+	}
 	return s.startSession(w, r, u)
 }
 
 func (s *server) logout(w http.ResponseWriter, r *http.Request, _ *User) error {
-	if c, err := r.Cookie(cookieName); err == nil {
+	if c, err := r.Cookie(s.cookieName()); err == nil {
 		if err := s.store.EndSession(r.Context(), c.Value); err != nil {
 			return err
 		}
@@ -459,8 +613,42 @@ func (s *server) logout(w http.ResponseWriter, r *http.Request, _ *User) error {
 	return redirect(w, r, "/login")
 }
 
-func (s *server) accountForm(w http.ResponseWriter, _ *http.Request, u *User) error {
-	return s.render(w, u, http.StatusOK, "account", "Mein Konto", minPassword)
+type accountData struct {
+	MinPassword int
+	Languages   []option
+}
+
+func (s *server) accountForm(w http.ResponseWriter, r *http.Request, u *User) error {
+	return s.render(w, r, u, http.StatusOK, "account", "Mein Konto", accountData{minPassword, languages})
+}
+
+func (s *server) setLanguage(w http.ResponseWriter, r *http.Request, u *User) error {
+	language, err := formOption(r, "language", languages)
+	if err != nil {
+		return err
+	}
+	if err := s.store.SetLanguage(r.Context(), u.ID, language); err != nil {
+		return err
+	}
+	return redirect(w, r, "/account")
+}
+
+// confirm asks for the password again before something important.
+func (s *server) confirm(r *http.Request, u *User, password string) (*User, error) {
+	if ok, err := s.store.attemptLogin(r.Context(), u.Name); err != nil {
+		return nil, err
+	} else if !ok {
+		return nil, userError{http.StatusTooManyRequests, "Zu viele Versuche. Warte eine Minute."}
+	}
+	known, err := s.store.Authenticate(r.Context(), u.Name, password)
+	if errors.Is(err, errNotFound) {
+		slog.WarnContext(r.Context(), "wrong password for a change", "user", u.ID)
+		return nil, badRequest("Das bisherige Passwort stimmt nicht.")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return known, s.store.loginSucceeded(r.Context(), u.Name)
 }
 
 func (s *server) changePassword(w http.ResponseWriter, r *http.Request, u *User) error {
@@ -468,20 +656,14 @@ func (s *server) changePassword(w http.ResponseWriter, r *http.Request, u *User)
 	if err != nil {
 		return err
 	}
-	if !s.logins.attempt(u.Name) {
-		return userError{http.StatusTooManyRequests, "Zu viele Versuche. Warte eine Minute."}
-	}
-	old, err := s.store.Authenticate(r.Context(), u.Name, r.FormValue("current"))
-	if errors.Is(err, errNotFound) {
-		return badRequest("Das bisherige Passwort stimmt nicht.")
-	}
+	old, err := s.confirm(r, u, r.FormValue("current"))
 	if err != nil {
 		return err
 	}
-	s.logins.success(u.Name)
 	if err := s.store.SetPassword(r.Context(), u.ID, old.hash, password); err != nil {
 		return err
 	}
+	slog.InfoContext(r.Context(), "password changed", "user", u.ID)
 	if u, err = s.store.Authenticate(r.Context(), u.Name, password); err != nil {
 		return err
 	}
@@ -493,6 +675,8 @@ type adminData struct {
 	Roles          []option
 	MinPassword    int
 	CatalogUpdated time.Time
+	Updating       bool
+	Previous       time.Time // when a restore replaced the data
 }
 
 func (s *server) admin(w http.ResponseWriter, r *http.Request, u *User) error {
@@ -500,30 +684,33 @@ func (s *server) admin(w http.ResponseWriter, r *http.Request, u *User) error {
 	if err != nil {
 		return err
 	}
-	updated, err := s.catalog.UpdatedAt(r.Context())
+	updated, err := s.store.CatalogUpdatedAt(r.Context())
 	if err != nil {
 		return err
 	}
-	return s.render(w, u, http.StatusOK, "admin", "Verwaltung", adminData{users, roles, minPassword, updated})
+	requested, err := s.store.meta(r.Context(), catalogRequested)
+	if err != nil {
+		return err
+	}
+	var previous time.Time
+	if info, err := os.Stat(filepath.Join(s.data, beforeRestore)); err == nil {
+		previous = info.ModTime()
+	}
+	return s.render(w, r, u, http.StatusOK, "admin", "Verwaltung", adminData{users, roles, minPassword, updated, requested != "", previous})
 }
 
 func (s *server) updateCatalog(w http.ResponseWriter, r *http.Request, _ *User) error {
-	if err := allowSlow(w); err != nil {
-		return err
-	}
-	// Finish the update even if the browser gives up waiting.
-	err := s.catalog.Update(context.WithoutCancel(r.Context()))
+	err := s.store.RequestCatalog(r.Context())
 	if errors.Is(err, errTooSoon) {
 		return userError{http.StatusConflict, "Der Katalog ist weniger als einen Tag alt. Öfter darf er nicht geladen werden."}
 	}
 	if err != nil {
-		slog.Warn("catalog update failed", "error", err)
-		return userError{http.StatusBadGateway, "Der Katalog konnte nicht geladen werden. Details stehen im Log."}
+		return err
 	}
 	return redirect(w, r, "/admin")
 }
 
-func (s *server) addUser(w http.ResponseWriter, r *http.Request, _ *User) error {
+func (s *server) addUser(w http.ResponseWriter, r *http.Request, u *User) error {
 	name, err := formName(r)
 	if err != nil {
 		return err
@@ -539,10 +726,11 @@ func (s *server) addUser(w http.ResponseWriter, r *http.Request, _ *User) error 
 	if err := s.store.AddUser(r.Context(), name, role, password); err != nil {
 		return err
 	}
+	slog.InfoContext(r.Context(), "account added", "by", u.ID, "role", role)
 	return redirect(w, r, "/admin")
 }
 
-func (s *server) setRole(w http.ResponseWriter, r *http.Request, _ *User) error {
+func (s *server) setRole(w http.ResponseWriter, r *http.Request, u *User) error {
 	id, err := pathID(r)
 	if err != nil {
 		return err
@@ -554,13 +742,17 @@ func (s *server) setRole(w http.ResponseWriter, r *http.Request, _ *User) error 
 	if err := s.store.SetRole(r.Context(), id, role); err != nil {
 		return err
 	}
+	slog.InfoContext(r.Context(), "role changed", "by", u.ID, "account", id, "role", role)
 	return redirect(w, r, "/admin")
 }
 
-func (s *server) setPassword(w http.ResponseWriter, r *http.Request, _ *User) error {
+func (s *server) setPassword(w http.ResponseWriter, r *http.Request, u *User) error {
 	id, err := pathID(r)
 	if err != nil {
 		return err
+	}
+	if id == u.ID { // there the old password is needed
+		return badRequest("Dein eigenes Passwort änderst du unter «Mein Konto».")
 	}
 	password, err := formPassword(r, "password")
 	if err != nil {
@@ -569,10 +761,11 @@ func (s *server) setPassword(w http.ResponseWriter, r *http.Request, _ *User) er
 	if err := s.store.SetPassword(r.Context(), id, "", password); err != nil {
 		return err
 	}
+	slog.InfoContext(r.Context(), "password reset", "by", u.ID, "account", id)
 	return redirect(w, r, "/admin")
 }
 
-func (s *server) deleteUser(w http.ResponseWriter, r *http.Request, _ *User) error {
+func (s *server) deleteUser(w http.ResponseWriter, r *http.Request, u *User) error {
 	id, err := pathID(r)
 	if err != nil {
 		return err
@@ -580,6 +773,7 @@ func (s *server) deleteUser(w http.ResponseWriter, r *http.Request, _ *User) err
 	if err := s.store.DeleteUser(r.Context(), id); err != nil {
 		return err
 	}
+	slog.InfoContext(r.Context(), "account deleted", "by", u.ID, "account", id)
 	return redirect(w, r, "/admin")
 }
 
@@ -616,7 +810,7 @@ func (s *server) listSets(w http.ResponseWriter, r *http.Request, u *User) error
 	if d.Locations, err = s.store.Locations(r.Context()); err != nil {
 		return err
 	}
-	return s.render(w, u, http.StatusOK, "sets", "Sets", d)
+	return s.render(w, r, u, http.StatusOK, "sets", "Sets", d)
 }
 
 type setData struct {
@@ -647,7 +841,7 @@ func (s *server) showSet(w http.ResponseWriter, r *http.Request, u *User) error 
 	if d.Progress, err = s.progress(r.Context(), v.ID); err != nil {
 		return err
 	}
-	return s.render(w, u, http.StatusOK, "set", v.Name, d)
+	return s.render(w, r, u, http.StatusOK, "set", v.Name, d)
 }
 
 type searchData struct {
@@ -663,7 +857,7 @@ func (s *server) searchCatalog(w http.ResponseWriter, r *http.Request, u *User) 
 		return err
 	}
 	d := searchData{Query: query}
-	updated, err := s.catalog.UpdatedAt(r.Context())
+	updated, err := s.store.CatalogUpdatedAt(r.Context())
 	if err != nil {
 		return err
 	}
@@ -676,7 +870,7 @@ func (s *server) searchCatalog(w http.ResponseWriter, r *http.Request, u *User) 
 			d.Sets = d.Sets[:searchLimit]
 		}
 	}
-	return s.render(w, u, http.StatusOK, "search", "Set erfassen", d)
+	return s.render(w, r, u, http.StatusOK, "search", "Set erfassen", d)
 }
 
 func (s *server) addForm(w http.ResponseWriter, r *http.Request, u *User) error {
@@ -688,7 +882,7 @@ func (s *server) addForm(w http.ResponseWriter, r *http.Request, u *User) error 
 	if err != nil {
 		return err
 	}
-	return s.render(w, u, http.StatusOK, "add", "Set erfassen", setData{Set: Set{CatalogSet: c}, Locations: locations, Conditions: conditions})
+	return s.render(w, r, u, http.StatusOK, "add", "Set erfassen", setData{Set: Set{CatalogSet: c}, Locations: locations, Conditions: conditions})
 }
 
 // readSetForm reads the fields that belong to a physical set.
@@ -726,13 +920,6 @@ func (s *server) addSet(w http.ResponseWriter, r *http.Request, _ *User) error {
 	if v.ID, err = s.store.AddSet(r.Context(), v); err != nil {
 		return locationGone(err)
 	}
-	s.library.Wake()
-	s.catalog.Wake()
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	if err := s.catalog.FetchImage(ctx, c); err != nil {
-		slog.Warn("cannot fetch image, trying again later", "set", c.SetNum, "error", err)
-	}
 	return redirect(w, r, v.URL())
 }
 
@@ -767,13 +954,15 @@ func (s *server) image(w http.ResponseWriter, r *http.Request, _ *User) error {
 	if path == "" {
 		return errNotFound
 	}
-	return serveImage(w, path)
+	return serveImage(w, r, path)
 }
 
-func serveImage(w http.ResponseWriter, path string) error {
+// serveImage sends a picture, or a placeholder until the worker has loaded it.
+func serveImage(w http.ResponseWriter, r *http.Request, path string) error {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: the callers check the name
 	if errors.Is(err, fs.ErrNotExist) {
-		return errNotFound
+		http.ServeFileFS(w, r, webFiles, "web/placeholder.svg")
+		return nil
 	}
 	if err != nil {
 		return err
@@ -791,7 +980,7 @@ func (s *server) listLocations(w http.ResponseWriter, r *http.Request, u *User) 
 	if err != nil {
 		return err
 	}
-	return s.render(w, u, http.StatusOK, "locations", "Standorte", locations)
+	return s.render(w, r, u, http.StatusOK, "locations", "Standorte", locations)
 }
 
 func (s *server) addLocation(w http.ResponseWriter, r *http.Request, _ *User) error {

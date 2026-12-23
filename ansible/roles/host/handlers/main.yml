@@ -1,0 +1,10 @@
+---
+- name: Reload the system manager
+  ansible.builtin.systemd_service:
+    daemon_reexec: true
+
+# Not a restart: that would remove the rules of Docker.
+- name: Reload the firewall
+  ansible.builtin.service:
+    name: nftables
+    state: reloaded

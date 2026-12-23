@@ -1,0 +1,15 @@
+---
+# Version of the image, for example 1.0.0.
+brickstock_version: latest
+# Image from docker save on your computer instead of a download.
+brickstock_image_archive: ""
+# Where the backup folder /srv/brickstock-backup comes from: the second disk, or for example
+# {src: "nas.example.org:/backup", type: nfs4, options: "nofail,_netdev"}.
+brickstock_backup_mount:
+  src: LABEL=brickstock-bak
+  type: ext4
+  options: defaults,nofail,noatime
+# Networks that may use SSH. HTTPS is open to all who can reach the machine.
+brickstock_ssh_networks: [0.0.0.0/0]
+# Certificates that no browser trusts, for tests.
+brickstock_certificate_staging: false

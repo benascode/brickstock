@@ -7,6 +7,10 @@
 /go/brickstock
 /go/data/
 
+/lint/node_modules/
+/lint/.lighthouseci/
+/lint/results/
+
 # Backups
 *.tar
 
@@ -14,3 +18,11 @@
 .DS_Store
 .idea/
 .vscode/
+
+# Automation: settings and state of your own installation
+*.tfvars
+!example.tfvars
+*.tfstate*
+.terraform/
+/ansible/inventory/*
+!/ansible/inventory/example.yml

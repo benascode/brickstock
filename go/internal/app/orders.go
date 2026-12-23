@@ -2,12 +2,10 @@ package app
 
 import (
 	"context"
-	"database/sql"
 	"encoding/csv"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -15,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Suppliers. Both deliver to Switzerland, at BrickLink it depends on the shop.
@@ -35,7 +35,7 @@ const (
 type need struct {
 	SetID, PartID int64
 	SetName       string
-	Position      Position // without Quantity, Element and Sets
+	Position      Position // without Quantity and Sets
 	Quantity      int
 	Unavailable   bool // LEGO does not sell it
 }
@@ -86,20 +86,19 @@ func addUp(list []Position, p Position, setName string) []Position {
 	return list
 }
 
-type querier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
-
 func needs(ctx context.Context, q querier) ([]need, error) {
-	rows, err := q.QueryContext(ctx, `SELECT s.id, p.id, s.name, p.part_num, p.color_id, p.name, p.color, p.rgb, p.img_url,
-		p.quantity - c.found - (SELECT coalesce(sum(i.quantity), 0) FROM order_items i
-			WHERE i.set_id = s.id AND i.part_id = p.id AND NOT i.received) AS open,
-		EXISTS (SELECT 1 FROM unavailable_parts u WHERE u.part_num = p.part_num AND u.color_id = p.color_id)
+	rows, err := q.Query(ctx, `SELECT * FROM (
+		SELECT s.id AS set_id, p.id, `+setName(ctx)+` AS set_name, p.part_num, p.color_id, p.name, p.color, p.rgb, p.img_url, coalesce(e.element_id, ''),
+			p.quantity - c.found - (SELECT coalesce(sum(i.quantity), 0) FROM order_items i
+				WHERE i.set_id = s.id AND i.part_id = p.id AND NOT i.received) AS open,
+			EXISTS (SELECT 1 FROM unavailable_parts u WHERE u.part_num = p.part_num AND u.color_id = p.color_id)
 		FROM part_counts c JOIN sets s ON s.id = c.set_id JOIN set_parts p ON p.id = c.part_id
-		WHERE c.found < p.quantity AND open > 0 ORDER BY p.color, p.name, p.part_num, s.id`)
-	return collect(rows, err, func(r *sql.Rows, n *need) error {
+		LEFT JOIN elements e ON e.part_num = p.part_num AND e.color_id = p.color_id
+		WHERE c.found < p.quantity
+		) n WHERE open > 0 ORDER BY color, name, part_num, set_id`)
+	return collect(rows, err, func(r pgx.Rows, n *need) error {
 		p := &n.Position
-		return r.Scan(&n.SetID, &n.PartID, &n.SetName, &p.PartNum, &p.ColorID, &p.Name, &p.Color, &p.RGB, &p.ImgURL,
+		return r.Scan(&n.SetID, &n.PartID, &n.SetName, &p.PartNum, &p.ColorID, &p.Name, &p.Color, &p.RGB, &p.ImgURL, &p.Element,
 			&n.Quantity, &n.Unavailable)
 	})
 }
@@ -117,25 +116,22 @@ type Order struct {
 func (o Order) URL() string { return "/orders/" + strconv.FormatInt(o.ID, 10) }
 
 const selectOrders = `SELECT o.id, o.supplier, o.created_at, coalesce(sum(i.quantity), 0),
-	coalesce(sum(iif(i.received, 0, i.quantity)), 0)
+	coalesce(sum(i.quantity) FILTER (WHERE NOT i.received), 0)
 	FROM orders o LEFT JOIN order_items i ON i.order_id = o.id `
 
-func scanOrder(r *sql.Rows, o *Order) error {
-	var created int64
-	err := r.Scan(&o.ID, &o.Supplier, &created, &o.Pieces, &o.Open)
-	o.CreatedAt = time.Unix(created, 0)
-	return err
+func scanOrder(r pgx.Rows, o *Order) error {
+	return r.Scan(&o.ID, &o.Supplier, &o.CreatedAt, &o.Pieces, &o.Open)
 }
 
 // Orders lists all orders, the newest first.
 func (s *Store) Orders(ctx context.Context) ([]Order, error) {
-	rows, err := s.db.QueryContext(ctx, selectOrders+"GROUP BY o.id ORDER BY o.id DESC")
+	rows, err := s.db.Query(ctx, selectOrders+"GROUP BY o.id ORDER BY o.id DESC")
 	return collect(rows, err, scanOrder)
 }
 
 // Order returns one order with its positions.
 func (s *Store) Order(ctx context.Context, id int64) (Order, []Position, error) {
-	rows, err := s.db.QueryContext(ctx, selectOrders+"WHERE o.id = ? GROUP BY o.id", id)
+	rows, err := s.db.Query(ctx, selectOrders+"WHERE o.id = $1 GROUP BY o.id", id)
 	orders, err := collect(rows, err, scanOrder)
 	if err != nil {
 		return Order{}, nil, err
@@ -147,11 +143,11 @@ func (s *Store) Order(ctx context.Context, id int64) (Order, []Position, error) 
 		Position
 		set string
 	}
-	rows, err = s.db.QueryContext(ctx, `SELECT p.part_num, p.color_id, p.name, p.color, p.rgb, p.img_url,
-		i.element_id, i.list, i.quantity, i.received, s.name
+	rows, err = s.db.Query(ctx, `SELECT p.part_num, p.color_id, p.name, p.color, p.rgb, p.img_url,
+		i.element_id, i.list, i.quantity, i.received, `+setName(ctx)+`
 		FROM order_items i JOIN set_parts p ON p.id = i.part_id JOIN sets s ON s.id = i.set_id
-		WHERE i.order_id = ? ORDER BY i.received, p.color, p.name, p.part_num, s.id`, id)
-	items, err := collect(rows, err, func(r *sql.Rows, i *item) error {
+		WHERE i.order_id = $1 ORDER BY i.received, p.color, p.name, p.part_num, s.id`, id)
+	items, err := collect(rows, err, func(r pgx.Rows, i *item) error {
 		return r.Scan(&i.PartNum, &i.ColorID, &i.Name, &i.Color, &i.RGB, &i.ImgURL, &i.Element, &i.List, &i.Quantity, &i.Received, &i.set)
 	})
 	var positions []Position
@@ -163,65 +159,59 @@ func (s *Store) Order(ctx context.Context, id int64) (Order, []Position, error) 
 
 // AddOrder orders what the sets need and the supplier has. It returns
 // errNotFound if there is nothing to order.
-func (s *Store) AddOrder(ctx context.Context, supplier string, setIDs []int64, elements map[string]string) (o Order, err error) {
+func (s *Store) AddOrder(ctx context.Context, supplier string, setIDs []int64) (o Order, err error) {
 	o.Supplier = supplier
-	err = s.tx(ctx, func(tx *sql.Tx) error {
+	err = s.tx(ctx, func(tx pgx.Tx) error {
 		list, err := needs(ctx, tx)
 		if err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, "INSERT INTO orders (supplier, created_at) VALUES (?, ?)", supplier, time.Now().Unix())
-		if err != nil {
-			return err
+		list = slices.DeleteFunc(list, func(n need) bool { return !slices.Contains(setIDs, n.SetID) || n.supplier() != supplier })
+		if len(list) == 0 {
+			return errNotFound
 		}
-		if o.ID, err = res.LastInsertId(); err != nil {
+		if err := tx.QueryRow(ctx, "INSERT INTO orders (supplier, created_at) VALUES ($1, now()) RETURNING id", supplier).Scan(&o.ID); err != nil {
 			return err
 		}
 		lists := map[string]int{} // the same part of all sets goes into one list
 		for _, n := range list {
-			if !slices.Contains(setIDs, n.SetID) || n.supplier(elements) != supplier {
-				continue
-			}
 			key := n.Position.Key()
 			if lists[key] == 0 {
 				lists[key] = len(lists)/legoListSize + 1
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO order_items (order_id, set_id, part_id, element_id, list, quantity)
-				VALUES (?, ?, ?, ?, ?, ?)`, o.ID, n.SetID, n.PartID, elements[key], lists[key], n.Quantity); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO order_items (order_id, set_id, part_id, element_id, list, quantity)
+				VALUES ($1, $2, $3, $4, $5, $6)`, o.ID, n.SetID, n.PartID, n.Position.Element, lists[key], n.Quantity); err != nil {
 				return err
 			}
-		}
-		if len(lists) == 0 {
-			return errNotFound
 		}
 		return nil
 	})
 	return o, err
 }
 
-func (n need) supplier(elements map[string]string) string {
-	if n.Unavailable || elements[n.Position.Key()] == "" {
+func (n need) supplier() string {
+	if n.Unavailable || n.Position.Element == "" {
 		return supplierBrickLink
 	}
 	return supplierLEGO
 }
 
-const itemOfPosition = `order_id = ? AND NOT received AND part_id IN
-	(SELECT id FROM set_parts WHERE part_num || ':' || color_id = ?)`
+const itemOfPosition = `order_id = $1 AND NOT received AND part_id IN
+	(SELECT id FROM set_parts WHERE part_num || ':' || color_id = $2)`
 
 // ReceivePositions books pieces that have arrived on the sets they were
 // ordered for.
 func (s *Store) ReceivePositions(ctx context.Context, orderID int64, keys []string) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
 		for _, key := range keys {
-			if _, err := tx.ExecContext(ctx, `UPDATE part_counts SET found = min(found + i.quantity,
+			if _, err := tx.Exec(ctx, `UPDATE part_counts SET found = least(found + i.quantity,
 				(SELECT quantity FROM set_parts WHERE id = part_counts.part_id))
 				FROM (SELECT set_id, part_id, sum(quantity) AS quantity FROM order_items
 					WHERE `+itemOfPosition+` GROUP BY set_id, part_id) i
 				WHERE part_counts.set_id = i.set_id AND part_counts.part_id = i.part_id`, orderID, key); err != nil {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, "UPDATE order_items SET received = 1 WHERE "+itemOfPosition, orderID, key); err != nil {
+			if _, err := tx.Exec(ctx, "UPDATE order_items SET received = true WHERE "+itemOfPosition, orderID, key); err != nil {
 				return err
 			}
 		}
@@ -232,17 +222,17 @@ func (s *Store) ReceivePositions(ctx context.Context, orderID int64, keys []stri
 // RemovePositions takes positions out of an order, they are needed again. With
 // unavailable they will not be ordered at LEGO any more.
 func (s *Store) RemovePositions(ctx context.Context, orderID int64, keys []string, unavailable bool) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
+	return s.tx(ctx, func(tx pgx.Tx) error {
 		for _, key := range keys {
 			if unavailable {
-				if _, err := tx.ExecContext(ctx, `INSERT INTO unavailable_parts (part_num, color_id)
+				if _, err := tx.Exec(ctx, `INSERT INTO unavailable_parts (part_num, color_id)
 					SELECT DISTINCT p.part_num, p.color_id FROM order_items i JOIN set_parts p ON p.id = i.part_id
-					WHERE i.order_id = ? AND NOT i.received AND p.part_num || ':' || p.color_id = ?
+					WHERE i.order_id = $1 AND NOT i.received AND p.part_num || ':' || p.color_id = $2
 					ON CONFLICT DO NOTHING`, orderID, key); err != nil {
 					return err
 				}
 			}
-			if _, err := tx.ExecContext(ctx, "DELETE FROM order_items WHERE "+itemOfPosition, orderID, key); err != nil {
+			if _, err := tx.Exec(ctx, "DELETE FROM order_items WHERE "+itemOfPosition, orderID, key); err != nil {
 				return err
 			}
 		}
@@ -252,37 +242,25 @@ func (s *Store) RemovePositions(ctx context.Context, orderID int64, keys []strin
 
 // DeleteOrder deletes an order. What has not arrived is needed again.
 func (s *Store) DeleteOrder(ctx context.Context, id int64) error {
-	return changed(s.db.ExecContext(ctx, "DELETE FROM orders WHERE id = ?", id))
+	return changed(s.exec(ctx, "DELETE FROM orders WHERE id = $1", id))
 }
 
 // ForgetUnavailable lets LEGO be tried again for all parts.
 func (s *Store) ForgetUnavailable(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, "DELETE FROM unavailable_parts")
+	_, err := s.exec(ctx, "DELETE FROM unavailable_parts")
 	return err
-}
-
-// Elements returns the LEGO numbers of parts by position key. If there are
-// several, the highest is the newest and most likely still sold.
-func (c *Catalog) Elements() (map[string]string, error) {
-	elements := map[string]string{}
-	err := c.readCSV("elements", func(r []string) error {
-		key := r[1] + ":" + r[2]
-		if old := elements[key]; len(r[0]) > len(old) || len(r[0]) == len(old) && r[0] > old {
-			elements[key] = r[0]
-		}
-		return nil
-	})
-	return elements, err
 }
 
 // Handlers
 
-func (s *server) elements() (map[string]string, error) {
-	elements, err := s.catalog.Elements()
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, userError{http.StatusServiceUnavailable, "Der Katalog wird gerade geladen. Versuche es in einer Minute nochmals."}
+// catalogReady fails until the numbers of LEGO are there. Without them all
+// parts would go to BrickLink.
+func (s *server) catalogReady(r *http.Request) error {
+	updated, err := s.store.CatalogUpdatedAt(r.Context())
+	if err == nil && updated.IsZero() {
+		return userError{http.StatusServiceUnavailable, "Der Katalog wird gerade geladen. Versuche es in einer Minute nochmals."}
 	}
-	return elements, err
+	return err
 }
 
 type orderSet struct {
@@ -322,8 +300,7 @@ func (s *server) planOrder(w http.ResponseWriter, r *http.Request, u *User) erro
 	if err != nil {
 		return err
 	}
-	elements, err := s.elements()
-	if err != nil {
+	if err := s.catalogReady(r); err != nil {
 		return err
 	}
 	var d orderData
@@ -339,15 +316,15 @@ func (s *server) planOrder(w http.ResponseWriter, r *http.Request, u *User) erro
 			continue
 		}
 		p := n.Position
-		p.Quantity, p.Element = n.Quantity, elements[p.Key()]
-		if n.supplier(elements) == supplierLEGO {
+		p.Quantity = n.Quantity
+		if n.supplier() == supplierLEGO {
 			d.LEGO = addUp(d.LEGO, p, n.SetName)
 		} else {
 			d.BrickLink = addUp(d.BrickLink, p, n.SetName)
 		}
 	}
 	slices.SortFunc(d.Sets, func(a, b orderSet) int { return strings.Compare(a.Name, b.Name) })
-	return s.render(w, u, http.StatusOK, "plan", "Bestellen", d)
+	return s.render(w, r, u, http.StatusOK, "plan", "Bestellen", d)
 }
 
 func (s *server) addOrder(w http.ResponseWriter, r *http.Request, _ *User) error {
@@ -359,11 +336,10 @@ func (s *server) addOrder(w http.ResponseWriter, r *http.Request, _ *User) error
 	if err != nil {
 		return err
 	}
-	elements, err := s.elements()
-	if err != nil {
+	if err := s.catalogReady(r); err != nil {
 		return err
 	}
-	o, err := s.store.AddOrder(r.Context(), supplier, sets, elements)
+	o, err := s.store.AddOrder(r.Context(), supplier, sets)
 	if errors.Is(err, errNotFound) {
 		return badRequest("Für diese Auswahl gibt es nichts zu bestellen.")
 	}
@@ -385,7 +361,7 @@ func (s *server) listOrders(w http.ResponseWriter, r *http.Request, u *User) err
 	if err != nil {
 		return err
 	}
-	return s.render(w, u, http.StatusOK, "orders", "Bestellungen", orders)
+	return s.render(w, r, u, http.StatusOK, "orders", "Bestellungen", orders)
 }
 
 type orderPage struct {
@@ -426,8 +402,8 @@ func (s *server) showOrder(w http.ResponseWriter, r *http.Request, u *User) erro
 	if err != nil {
 		return err
 	}
-	title := "Bestellung " + strconv.FormatInt(d.Order.ID, 10) + ": " + label(suppliers, d.Order.Supplier)
-	return s.render(w, u, http.StatusOK, "order", title, d)
+	title := translate(languageOf(r, u), "Bestellung") + " " + strconv.FormatInt(d.Order.ID, 10) + ": " + label(suppliers, d.Order.Supplier)
+	return s.render(w, r, u, http.StatusOK, "order", title, d)
 }
 
 func attachment(w http.ResponseWriter, contentType, name string) {

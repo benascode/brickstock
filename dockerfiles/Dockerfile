@@ -17,5 +17,5 @@ COPY --from=build --chown=65532:65532 /out/data /data
 ENV BRICKSTOCK_DATA=/data BRICKSTOCK_ADDR=:8080
 VOLUME /data
 EXPOSE 8080
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD ["/brickstock", "-health"]
 ENTRYPOINT ["/brickstock"]
+CMD ["web"]

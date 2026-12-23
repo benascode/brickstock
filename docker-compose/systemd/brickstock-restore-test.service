@@ -1,0 +1,17 @@
+[Unit]
+Description=Restore the brickstock backup into a throwaway database
+After=docker.service brickstock-backup.service
+RequiresMountsFor=/srv/brickstock-backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/brickstock/docker-compose
+# The restore must contain everything up to this moment.
+ExecStartPre=/bin/sh -c 'docker compose exec -T database psql --username=postgres --tuples-only --no-align --command="SELECT pg_current_wal_insert_lsn() FROM pg_logical_emit_message(true, \'brickstock\', \'restore test\', true)" > /run/brickstock-restore-test'
+ExecStartPre=/bin/sh -c 'for i in $$(seq 60); do docker compose exec -T database psql --username=postgres --tuples-only --no-align --command="SELECT flush_lsn >= \'$$(cat /run/brickstock-restore-test)\' FROM pg_stat_replication" | grep -q t && exit; sleep 1; done; echo "the changes do not arrive in the backup" >&2; exit 1'
+ExecStartPre=/usr/bin/docker compose --project-name brickstock-restore-test --file compose.yml --file compose.restore.yml down --volumes
+ExecStart=/usr/bin/docker compose --project-name brickstock-restore-test --file compose.yml --file compose.restore.yml up --detach --wait database
+# Both fail with a division by zero if something is missing.
+ExecStart=/bin/sh -c 'docker compose --project-name brickstock-restore-test --file compose.yml --file compose.restore.yml exec -T database psql --username=postgres --set=ON_ERROR_STOP=1 --command="SELECT 1 / (pg_last_wal_replay_lsn() >= \'$$(cat /run/brickstock-restore-test)\')::int AS complete"'
+ExecStart=/usr/bin/docker compose --project-name brickstock-restore-test --file compose.yml --file compose.restore.yml exec -T database psql --username=postgres --dbname=brickstock --set=ON_ERROR_STOP=1 --command="SELECT 1 / count(*) AS ok FROM schema_version"
+ExecStopPost=/usr/bin/docker compose --project-name brickstock-restore-test --file compose.yml --file compose.restore.yml down --volumes

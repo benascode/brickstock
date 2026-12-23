@@ -4,16 +4,16 @@
   {{range $u := $d.Users}}<li class="item">
     <strong>{{.Name}}</strong>
     <form method="post" action="/admin/users/{{.ID}}/role" class="filter">
-      <select name="role" aria-label="Rolle">{{range $d.Roles}}<option value="{{.Value}}"{{if eq .Value $u.Role}} selected{{end}}>{{.Label}}</option>{{end}}</select>
+      <select name="role" aria-label="Rolle">{{range $d.Roles}}<option value="{{.Value}}"{{if eq .Value $u.Role}} selected{{end}}>{{t .Label}}</option>{{end}}</select>
       <button class="secondary">Rolle ändern</button>
     </form>
-    <details><summary>Passwort neu setzen</summary>
+    {{if ne .ID $.User.ID}}<details><summary>Passwort neu setzen</summary>
       <form method="post" action="/admin/users/{{.ID}}/password" class="filter">
         <input type="hidden" name="username" value="{{.Name}}" autocomplete="username">
         <input type="password" name="password" aria-label="Neues Passwort" required minlength="{{$d.MinPassword}}" autocomplete="new-password">
         <button class="secondary">Setzen</button>
       </form>
-    </details>
+    </details>{{end}}
     <details><summary>Konto löschen</summary>
       <form method="post" action="/admin/users/{{.ID}}/delete"><button class="danger">Endgültig löschen</button></form>
     </details>
@@ -22,15 +22,26 @@
 <h3>Neues Konto</h3>
 <form method="post" action="/admin/users" class="card">
   <label>Name <input name="name" required maxlength="60" autocomplete="off"></label>
-  <label>Rolle <select name="role">{{range $d.Roles}}<option value="{{.Value}}">{{.Label}}</option>{{end}}</select></label>
+  <label>Rolle <select name="role">{{range $d.Roles}}<option value="{{.Value}}">{{t .Label}}</option>{{end}}</select></label>
   <label>Passwort (mindestens {{$d.MinPassword}} Zeichen) <input type="password" name="password" required minlength="{{$d.MinPassword}}" autocomplete="new-password"></label>
   <button>Konto anlegen</button>
 </form>
 <h2>Katalog</h2>
-<p>{{if $d.CatalogUpdated.IsZero}}Noch nicht geladen.{{else}}Stand: {{date $d.CatalogUpdated}}. Er wird jede Woche automatisch aktualisiert.{{end}}
+<p>{{if $d.CatalogUpdated.IsZero}}Noch nicht geladen.{{else}}Stand: {{date $d.CatalogUpdated}}. Er wird jede Woche automatisch aktualisiert.{{end}}{{if $d.Updating}} <strong>Die Aktualisierung läuft gerade.</strong>{{end}}
 Daten: <a href="https://rebrickable.com/" rel="noreferrer">Rebrickable</a></p>
 <form method="post" action="/admin/catalog"><button class="secondary">Jetzt aktualisieren</button></form>
 <h2>Backup</h2>
 <p>Enthält alles: Datenbank mit Konten, Bilder und Anleitungen. Bewahre die Datei sicher und auf einem anderen Gerät auf.</p>
 <p><a href="/admin/backup" download>Backup herunterladen</a></p>
+{{if not $d.Previous.IsZero}}<p><a href="/admin/backup/previous" download>Stand vor dem letzten Einspielen herunterladen</a> <span class="muted">({{date $d.Previous}})</span></p>{{end}}
+<details><summary>Backup einspielen</summary>
+  <form method="post" action="/admin/restore" enctype="multipart/form-data" class="card">
+    <p><strong>Das ersetzt alles:</strong> Konten, Sets, Zählungen, Bestellungen und Anleitungen. Was seit dem Backup dazugekommen ist, verschwindet. Der jetzige Stand wird vorher gespeichert, du kannst ihn danach hier herunterladen.</p>
+    <p>Danach melden sich alle neu an, mit den Konten und Passwörtern aus dem Backup.</p>
+    <label>Dein Passwort <input type="password" name="current" required autocomplete="current-password"></label>
+    <label>Backup-Datei <input type="file" name="file" accept=".tar,application/x-tar" required></label>
+    <p class="muted">Bei vielen Anleitungen dauert es einige Minuten. Lass die Seite so lange offen.</p>
+    <button class="danger">Alles ersetzen</button>
+  </form>
+</details>
 {{end}}

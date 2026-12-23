@@ -1,9 +1,18 @@
 {{define "content"}}
-<p>Lege das erste Konto an. Den Einrichtungscode findest du im Log: <code>docker compose logs brickstock</code></p>
+<p>Lege das erste Konto an. Den Einrichtungscode findest du im Log: <code>docker compose logs web</code></p>
 <form method="post" class="card">
   <label>Einrichtungscode <input name="code" required autocomplete="off" autofocus></label>
   <label>Name <input name="name" required maxlength="60" autocomplete="username"></label>
   <label>Passwort (mindestens {{.Data}} Zeichen) <input type="password" name="password" required minlength="{{.Data}}" autocomplete="new-password"></label>
   <button>Konto anlegen</button>
 </form>
+<details><summary>Stattdessen ein Backup einspielen</summary>
+  <form method="post" action="/setup/restore" enctype="multipart/form-data" class="card">
+    <p>Bringt Konten, Sets und Anleitungen einer anderen Installation hierher.</p>
+    <label>Code aus dem Log <input name="code" required autocomplete="off"></label>
+    <label>Backup-Datei <input type="file" name="file" accept=".tar,application/x-tar" required></label>
+    <p class="muted">Bei vielen Anleitungen dauert es einige Minuten. Lass die Seite so lange offen.</p>
+    <button>Backup einspielen</button>
+  </form>
+</details>
 {{end}}

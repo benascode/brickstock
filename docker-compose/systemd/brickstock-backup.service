@@ -1,0 +1,21 @@
+[Unit]
+Description=Full copy of the brickstock database
+After=docker.service
+RequiresMountsFor=/srv/brickstock-backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/brickstock/docker-compose
+# Repairs the continuous backup if there is a gap.
+ExecStart=/usr/bin/docker compose up --detach --force-recreate slot changes
+ExecStart=/usr/bin/rm -rf /srv/brickstock-backup/new
+ExecStart=/usr/bin/docker compose run --rm copy
+ExecStart=/usr/bin/docker compose run --rm copy pg_verifybackup /backup/new
+ExecStart=/bin/sh -c 'mv /srv/brickstock-backup/new /srv/brickstock-backup/current/copies/$$(date +%%Y-%%m-%%d-%%H%%M%%S)'
+# Fails if the changes do not arrive.
+ExecStart=/usr/bin/docker compose exec -T database psql --username=postgres --set=ON_ERROR_STOP=1 --command="SELECT 1 / count(*) AS ok FROM pg_replication_slots WHERE slot_name = 'backup' AND active"
+# Only after a good copy: keep copies for 14 days, with the changes since the
+# oldest one, and older series as long.
+ExecStart=/usr/bin/find /srv/brickstock-backup/current/copies/ -mindepth 1 -maxdepth 1 -mtime +14 -exec rm -r {} +
+ExecStart=/usr/bin/find /srv/brickstock-backup/current/changes/ -type f ! -name "*.partial" ! -name "*.history" -mtime +16 -delete
+ExecStart=/bin/sh -c 'current=$$(readlink -e /srv/brickstock-backup/current) && find /srv/brickstock-backup/series -mindepth 1 -maxdepth 1 ! -path "$$current" -mtime +16 -exec rm -r {} +'

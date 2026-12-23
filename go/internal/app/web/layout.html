@@ -1,41 +1,67 @@
 {{define "layout"}}<!doctype html>
-<html lang="de">
+<html lang="{{language}}">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>{{.Title}} – Brickstock</title>
-<link rel="icon" href="/icon.svg">
-<link rel="stylesheet" href="/style.css">
-<script src="/app.js" defer></script>
+<meta name="description" content="Inventar für LEGO Sets: Standorte, Bauanleitungen und fehlende Teile.">
+<meta name="theme-color" content="#2142c7">
+<link rel="icon" href="{{asset "favicon.ico"}}" sizes="32x32">
+<link rel="icon" href="{{asset "favicon.svg"}}" type="image/svg+xml">
+<link rel="apple-touch-icon" href="{{asset "icon-192.png"}}">
+<link rel="manifest" href="/app.webmanifest">
+<link rel="preload" href="{{asset "rubik.woff2"}}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{asset "style.css"}}">
+<script src="{{asset "app.js"}}" defer></script>
 </head>
-<body>
+<body{{if not .User}} class="guest"{{end}}>
+<a class="skip" href="#main">Zum Inhalt</a>
 <header>
-  <a class="brand" href="/">Brickstock</a>
-  {{with .User}}<nav>
-    <a href="/">Sets</a> <a href="/missing">Fehlende Teile</a>
-    {{if .CanEdit}}<a href="/add">Erfassen</a> <a href="/orders">Bestellungen</a> <a href="/locations">Standorte</a>{{end}}
+  <a class="brand" href="/"><img src="{{asset "icon.svg"}}" alt="" width="32" height="32">Brickstock</a>
+  {{with .User}}<nav aria-label="Hauptmenü">
+    <a href="/"{{if eq $.Section "sets"}} aria-current="true"{{end}}>{{template "i-sets"}}Sets</a>
+    <a href="/missing"{{if eq $.Section "missing"}} aria-current="true"{{end}}>{{template "i-missing"}}<span>Fehlende<span class="wide"> Teile</span></span></a>
+    {{if .CanEdit}}<a href="/add" class="new"{{if eq $.Section "add"}} aria-current="true"{{end}}>{{template "i-add"}}Erfassen</a>
+    <a href="/orders"{{if eq $.Section "orders"}} aria-current="true"{{end}}>{{template "i-orders"}}Bestellt</a>{{end}}
+    <button type="button" popovertarget="menu"{{if eq $.Section "more"}} class="here"{{end}}>{{template "i-menu"}}Mehr</button>
+  </nav>
+  <div id="menu" popover>
+    <p>Angemeldet als <strong>{{.Name}}</strong></p>
+    {{if .CanEdit}}<a href="/locations">Standorte</a>{{end}}
     {{if .IsAdmin}}<a href="/admin">Verwaltung</a>{{end}}
-    <a href="/account">{{.Name}}</a>
-    <form method="post" action="/logout"><button class="link">Abmelden</button></form>
-  </nav>{{end}}
+    <a href="/account">Mein Konto</a>
+    <form method="post" action="/logout"><button class="secondary">Abmelden</button></form>
+  </div>{{end}}
 </header>
-<main>
+<main id="main" tabindex="-1">
+<div class="plate"><div class="wrap">
 <h1>{{.Title}}</h1>
+{{block "intro" .}}{{end}}
+</div></div>
+<div class="wrap content">
 {{template "content" .}}
+</div>
 </main>
 </body>
 </html>{{end}}
+
+{{define "i-sets"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h4v3h4V6h4v3h3v10H3V9h3z"/></svg>{{end}}
+{{define "i-missing"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 17a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM15.5 15.5 21 21M10 7v3.5M10 13v.1"/></svg>{{end}}
+{{define "i-add"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16"/></svg>{{end}}
+{{define "i-orders"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 8 9-5 9 5v9l-9 5-9-5zM3 8l9 5 9-5M12 13v9"/></svg>{{end}}
+{{define "i-menu"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>{{end}}
+{{define "i-pdf"}}<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5c4-1 7 0 9 2 2-2 5-3 9-2v14c-4-1-7 0-9 2-2-2-5-3-9-2zM12 7v14"/></svg>{{end}}
 
 {{define "setfields"}}
 <label>Standort
   <select name="location">
     <option value="">Kein Standort</option>
-    {{range .Locations}}<option value="{{.ID}}"{{if eq .ID $.Set.LocationID}} selected{{end}}>{{.Name}}</option>{{end}}
+    {{range .Locations}}<option value="{{.ID}}"{{if eq .ID $.Set.LocationID}} selected{{end}}>{{place .Name}}</option>{{end}}
   </select>
 </label>
 <label>Zustand
   <select name="condition">
-    {{range .Conditions}}<option value="{{.Value}}"{{if eq .Value $.Set.Condition}} selected{{end}}>{{.Label}}</option>{{end}}
+    {{range .Conditions}}<option value="{{.Value}}"{{if eq .Value $.Set.Condition}} selected{{end}}>{{t .Label}}</option>{{end}}
   </select>
 </label>
 <label>Notizen
@@ -48,7 +74,8 @@
 {{end}}
 
 {{define "progress"}}
-<p id="progress"><span data-progress="counted">{{.Counted}}</span> von <span data-progress="total">{{.Total}}</span> Teilen gezählt, <strong><span data-progress="missing">{{.Missing}}</span> fehlen</strong></p>
+<div id="progress"><progress max="{{.Total}}" value="{{.Counted}}" aria-label="Gezählte Teile"></progress>
+<p><span data-progress="counted">{{.Counted}}</span> von <span data-progress="total">{{.Total}}</span> Teilen gezählt, <strong><span data-progress="missing">{{.Missing}}</span> fehlen</strong></p></div>
 {{end}}
 
 {{define "positions"}}<ul class="parts">{{range .}}{{template "position" (position . false)}}{{end}}</ul>{{end}}

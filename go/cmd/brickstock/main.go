@@ -2,15 +2,15 @@
 package main
 
 import (
-	"log/slog"
+	"fmt"
 	"os"
 
 	"brickstock/internal/app"
 )
 
 func main() {
-	if err := app.Run(); err != nil {
-		slog.Error("brickstock stopped", "error", err)
+	if err := app.Run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }

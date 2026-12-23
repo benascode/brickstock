@@ -1,0 +1,154 @@
+---
+- name: Create the folder of the app
+  ansible.builtin.file:
+    path: /opt/brickstock/docker-compose
+    state: directory
+    mode: "0755"
+
+- name: Copy the Compose files
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../docker-compose/{{ item }}"
+    dest: "/opt/brickstock/docker-compose/{{ item }}"
+    mode: "0644"
+  loop: [compose.yml, compose.certificate.yml, compose.backup.yml, compose.restore.yml, Caddyfile, database.sql]
+  register: app_files
+
+# The password stays on the machine. After a restore the database gets the new one.
+- name: Choose a password for the database
+  ansible.builtin.copy:
+    dest: /opt/brickstock/docker-compose/.env
+    content: "DATABASE_PASSWORD={{ lookup('ansible.builtin.password', '/dev/null', length=48, chars=['ascii_letters', 'digits']) }}\n"
+    force: false
+    mode: "0600"
+  no_log: true
+  diff: false
+
+- name: Write the settings
+  ansible.builtin.lineinfile:
+    path: /opt/brickstock/docker-compose/.env
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    mode: "0600"
+  diff: false # shows the password
+  loop: "{{ app_settings | dict2items }}"
+  vars:
+    app_settings:
+      BRICKSTOCK_DOMAIN: "{{ brickstock_domain }}"
+      BRICKSTOCK_BACKUP: "/srv/brickstock-backup"
+      BRICKSTOCK_VERSION: "{{ brickstock_version }}"
+      COMPOSE_FILE: compose.yml:compose.certificate.yml:compose.backup.yml
+
+- name: Load the image from your computer
+  when: brickstock_image_archive | length > 0
+  block:
+    - name: Copy the image
+      ansible.builtin.copy:
+        src: "{{ brickstock_image_archive }}"
+        dest: /var/tmp/brickstock-image.tar
+        mode: "0600"
+      register: app_archive
+
+    - name: Load the image # noqa: no-handler
+      when: app_archive is changed
+      ansible.builtin.command: docker load --input /var/tmp/brickstock-image.tar
+      changed_when: true
+
+- name: Download the images
+  when: brickstock_image_archive | length == 0
+  ansible.builtin.command:
+    cmd: docker compose pull --quiet
+    chdir: /opt/brickstock/docker-compose
+  changed_when: false
+
+# A failed restore leaves no database behind, so the next run tries again instead
+# of starting with an empty one.
+- name: Look for the database
+  ansible.builtin.stat:
+    path: /var/lib/docker/volumes/brickstock_database/_data/19/docker/PG_VERSION
+  register: app_database
+
+- name: Look for remains of a database
+  when: not app_database.stat.exists
+  ansible.builtin.find:
+    paths: /var/lib/docker/volumes/brickstock_database/_data/19/docker
+    file_type: any
+    hidden: true
+  register: app_remains
+  failed_when: app_remains.matched > 0 # damaged: look at it before anything replaces it
+
+- name: Look for a backup
+  ansible.builtin.find:
+    paths: /srv/brickstock-backup/series
+    file_type: any
+    recurse: true
+    depth: 3
+    patterns: "20*"
+  register: app_backup
+  failed_when: app_backup.skipped_paths | length > 0
+
+- name: Pick the full copies
+  ansible.builtin.set_fact:
+    app_copies: "{{ app_backup.files | map(attribute='path') | select('search', '/copies/') }}"
+
+- name: Refuse to start empty next to a damaged backup
+  when: not app_database.stat.exists and app_backup.matched > 0 and app_copies | length == 0
+  ansible.builtin.fail:
+    msg: There is a backup in /srv/brickstock-backup/series, but no full copy in it. Move it away to start with an empty database.
+
+- name: Restore the backup
+  when: not app_database.stat.exists and app_copies | length > 0
+  ansible.builtin.include_tasks: restore.yml
+
+- name: Start the app
+  ansible.builtin.command:
+    cmd: docker compose up --detach --wait --wait-timeout 180 --remove-orphans
+    chdir: /opt/brickstock/docker-compose
+  register: app_up
+  changed_when: "' Created' in app_up.stderr or ' Recreated' in app_up.stderr"
+
+- name: Restart Caddy with new settings
+  when: app_files.results | selectattr('item', 'equalto', 'Caddyfile') | selectattr('changed') | list | length > 0
+  ansible.builtin.command:
+    cmd: docker compose restart caddy
+    chdir: /opt/brickstock/docker-compose
+  changed_when: true
+
+- name: Copy the timers
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../docker-compose/systemd/"
+    dest: /etc/systemd/system/
+    mode: "0644"
+
+- name: Start the timers
+  ansible.builtin.systemd_service:
+    name: brickstock-{{ item }}.timer
+    enabled: true
+    state: started
+    daemon_reload: true
+  loop: [backup, files, restore-test, heal]
+
+- name: Make the first backup
+  ansible.builtin.systemd_service:
+    name: brickstock-{{ item }}.service
+    state: started
+  loop: [files, backup, restore-test]
+  when: not app_database.stat.exists
+  changed_when: true
+
+# On the machine itself, so it works before the name is in the DNS.
+- name: Check that the app answers
+  ansible.builtin.command: # noqa: command-instead-of-module
+    argv:
+      - curl
+      - --silent
+      - --show-error
+      - --fail
+      - --resolve
+      - "{{ brickstock_domain }}:443:127.0.0.1"
+      - "{{ '--insecure' if brickstock_certificate_staging else '--no-progress-meter' }}"
+      - https://{{ brickstock_domain }}/healthz
+  register: app_health
+  changed_when: false
+  retries: 10
+  delay: 2
+  until: app_health.rc == 0

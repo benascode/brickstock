@@ -1,8 +1,8 @@
 {{define "content"}}
-{{if and .Data .User.CanEdit}}<p><a href="/order">Fehlende Teile bestellen</a></p>{{end}}
+{{if and .Data .User.CanEdit}}<p><a class="button" href="/order">Fehlende Teile bestellen</a></p>{{end}}
 {{range .Data}}
 <h2><a href="{{.Set.URL}}/parts?show=missing">{{.Set.Name}}</a></h2>
-<p class="muted">{{.Set.Number}} · {{or .Set.Location "Kein Standort"}} · {{.Pieces}} {{if eq .Pieces 1}}Teil fehlt{{else}}Teile fehlen{{end}}</p>
+<p class="muted">{{.Set.Number}} · {{or (place .Set.Location) (t "Kein Standort")}} · {{.Pieces}} {{if eq .Pieces 1}}Teil fehlt{{else}}Teile fehlen{{end}}</p>
 <ul class="parts">
   {{range .Parts}}<li class="part">
     <span class="picture small"><img src="{{.PictureURL}}" alt="" loading="lazy"></span>

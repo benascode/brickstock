@@ -1,6 +1,6 @@
 {{define "content"}}
 {{if not .Data.Loaded}}<p class="error">Der Katalog ist noch nicht geladen. Beim ersten Start dauert das einen Moment und braucht Internet.</p>{{end}}
-<form method="get" class="filter">
+<form method="get" class="filter wide-search">
   <input type="search" name="q" value="{{.Data.Query}}" placeholder="Setnummer oder Name" aria-label="Setnummer oder Name" required autofocus>
   <button>Suchen</button>
 </form>

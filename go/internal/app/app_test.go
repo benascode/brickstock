@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"mime/multipart"
 	"net/http"
@@ -16,12 +18,16 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const testPassword = "correct horse"
@@ -45,18 +51,59 @@ var testFiles = map[string]string{
 
 type app struct {
 	*server
-	url string
-	dir string
+	url       string
+	dir       string
+	setupCode string
+}
+
+// newStore returns a new, empty database on the server of TEST_DATABASE_URL.
+func newStore(t *testing.T) *Store {
+	t.Helper()
+	server := os.Getenv("TEST_DATABASE_URL")
+	if server == "" {
+		t.Fatal("set TEST_DATABASE_URL to a PostgreSQL server where databases can be created")
+	}
+	admin, err := pgx.Connect(t.Context(), server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := "test_" + strings.ToLower(rand.Text())
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+		_ = admin.Close(context.Background())
+	})
+	if _, err := admin.Exec(t.Context(), "CREATE DATABASE "+name); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Path = "/" + name
+	store, err := openStore(t.Context(), u.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(store.Close)
+	return store
+}
+
+func (a *app) exec(t *testing.T, sql string) {
+	t.Helper()
+	if _, err := a.store.db.Exec(t.Context(), sql); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newApp(t *testing.T) *app {
 	t.Helper()
 	dir := t.TempDir()
-	store, err := openStore(dir)
-	if err != nil {
+	store := newStore(t)
+	if err := store.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = store.Close() })
 
 	mux := http.NewServeMux()
 	source := httptest.NewServer(mux)
@@ -96,6 +143,7 @@ func newApp(t *testing.T) *app {
 	library.pdfURL = source.URL + "/pdf/"
 	library.delay = 0
 	mux.HandleFunc("/page/100", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, `<h1 data-test="page-heading" class="x">Burg &amp; Drache</h1>`)
 		for _, f := range []string{"false/1.pdf", "false/2.pdf", "true/100_DE_BI_x.pdf", "true/100_ZHCN_BI_x.pdf", "false/1.pdf"} {
 			kind, name, _ := strings.Cut(f, "/")
 			_, _ = fmt.Fprintf(w, `{"isAdditionalInfoBooklet":%s,"pdf":{"pdfUrl":"%s/pdf/%s"}}`, kind, source.URL, name)
@@ -124,7 +172,11 @@ func newApp(t *testing.T) *app {
 	}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
-	return &app{s, ts.URL, dir}
+	code, err := store.SetupCode(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &app{s, ts.URL, dir, code}
 }
 
 type browser struct {
@@ -201,7 +253,7 @@ func TestSetsAndLocations(t *testing.T) {
 	b.do(409, "POST", "/locations", "name", "keller")
 	b.do(200, "POST", "/locations", "name", "Übungsraum")
 	b.do(409, "POST", "/locations", "name", "übungsraum")
-	b.do(200, "POST", "/locations/2/delete")
+	b.do(200, "POST", "/locations/3/delete") // the refused one has used up number 2
 	b.do(400, "POST", "/locations", "name", "  ")
 	b.do(200, "POST", "/locations", "name", "Kinderzimmer")
 
@@ -219,6 +271,8 @@ func TestSetsAndLocations(t *testing.T) {
 	mustContain(t, b.do(200, "GET", "/"), "2 Sets, 100 Teile")
 	mustContain(t, b.do(200, "GET", "/?location=1"), "1 Set,")
 	mustContain(t, b.do(200, "GET", "/?location=-1&condition=sealed"), "1 Set,")
+	mustContain(t, b.do(200, "GET", "/images/100-1"), "<svg") // until the worker has loaded it
+	a.catalog.fetchMissingImages(t.Context())
 	if got := b.do(200, "GET", "/images/100-1"); !strings.HasPrefix(got, "\x89PNG") {
 		t.Errorf("unexpected image %q", got)
 	}
@@ -228,16 +282,22 @@ func TestSetsAndLocations(t *testing.T) {
 	b.do(409, "POST", "/locations/1/delete")
 	b.do(409, "POST", "/locations/1/delete", "move_to", "1")
 	b.do(409, "POST", "/locations/1/delete", "move_to", "77")
-	b.do(200, "POST", "/locations/1/delete", "move_to", "3")
-	mustContain(t, b.do(200, "GET", "/?location=3"), "1 Set,")
-	b.do(200, "POST", "/locations/3", "name", "Estrich")
+	b.do(200, "POST", "/locations/1/delete", "move_to", "5")
+	mustContain(t, b.do(200, "GET", "/?location=5"), "1 Set,")
+	b.do(200, "POST", "/locations/5", "name", "Estrich")
 	mustContain(t, b.do(200, "GET", "/"), "Estrich · Gebaut")
 
-	b.do(200, "POST", "/sets/1", "condition", "disassembled")
+	b.do(200, "POST", "/sets/2", "condition", "disassembled")
 	mustContain(t, b.do(200, "GET", "/"), "Kein Standort · Zerlegt")
-	b.do(200, "POST", "/sets/1/delete")
-	b.do(404, "GET", "/sets/1")
-	b.do(200, "POST", "/locations/3/delete")
+	b.do(200, "POST", "/sets/2/delete")
+	b.do(404, "GET", "/sets/2")
+	b.do(200, "POST", "/locations/5/delete")
+
+	// PostgreSQL does not store these.
+	for _, text := range []string{"a\x00b", "a\xffb"} {
+		b.do(400, "POST", "/locations", "name", text)
+		b.do(400, "GET", "/?q="+url.QueryEscape(text))
+	}
 }
 
 func TestRoles(t *testing.T) {
@@ -365,9 +425,7 @@ func TestCatalogUpdate(t *testing.T) {
 	}
 	// A failed update keeps the old catalog.
 	old := time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)
-	if _, err := a.store.db.Exec("UPDATE meta SET value = ?", old); err != nil {
-		t.Fatal(err)
-	}
+	a.exec(t, "UPDATE meta SET value = '"+old+"' WHERE key = 'catalog_updated_at'")
 	good := a.catalog.baseURL
 	a.catalog.baseURL = good + "damaged/"
 	if err := a.catalog.Update(t.Context()); err == nil || !strings.Contains(err.Error(), "damaged") {
@@ -387,6 +445,17 @@ func TestCatalogUpdate(t *testing.T) {
 	if _, err := a.store.CatalogSet(t.Context(), "100-1"); err != nil {
 		t.Error(err)
 	}
+	// An admin can ask the worker for an update, but not for a second one.
+	b := a.admin(t)
+	mustContain(t, b.do(200, "POST", "/admin/catalog"), "läuft gerade")
+	a.catalog.baseURL = good
+	if !a.catalog.Work(t.Context()) {
+		t.Error("the requested update failed")
+	}
+	if strings.Contains(b.do(200, "GET", "/admin"), "läuft gerade") {
+		t.Error("the request is still there")
+	}
+	b.do(409, "POST", "/admin/catalog")
 	if err := a.catalog.FetchImage(t.Context(), CatalogSet{SetNum: "5-1", ImgURL: "http://169.254.169.254/x"}); err == nil {
 		t.Error("images from other hosts must be refused")
 	}
@@ -396,28 +465,57 @@ func TestCatalogUpdate(t *testing.T) {
 	}
 }
 
-func TestReopen(t *testing.T) {
-	a := newApp(t)
-	a.admin(t)
-	if err := a.store.Close(); err != nil {
-		t.Fatal(err)
+func TestMigrate(t *testing.T) {
+	s := newStore(t)
+	if err := s.checkVersion(t.Context()); err == nil {
+		t.Error("the app must not start without tables")
 	}
-	s, err := openStore(a.dir)
+	for range 2 {
+		if err := s.Migrate(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.checkVersion(t.Context()); err != nil {
+		t.Error(err)
+	}
+
+	// Data from the first version stays.
+	old := newStore(t)
+	err := pgx.BeginFunc(t.Context(), old.db, func(tx pgx.Tx) error {
+		if err := migrateTo(t.Context(), tx, 1); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), "INSERT INTO users (name, name_key, role, password_hash) VALUES ('Anna', 'anna', 'admin', 'x')")
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n, err := s.CountUsers(t.Context()); n != 1 || err != nil {
-		t.Errorf("%d accounts, %v", n, err)
-	}
-	if _, err := s.db.Exec("PRAGMA user_version = 999"); err != nil {
+	if err := old.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	_ = s.Close()
-	if _, err := openStore(a.dir); err == nil {
+	if users, err := old.Users(t.Context()); err != nil || len(users) != 1 {
+		t.Errorf("users %v, error %v", users, err)
+	}
+
+	if _, err := s.db.Exec(t.Context(), "UPDATE schema_version SET version = 999"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Migrate(t.Context()) == nil || s.checkVersion(t.Context()) == nil {
 		t.Error("a database from a newer version must be refused")
 	}
-	if data, _ := os.ReadFile(a.dir + "/brickstock.db"); bytes.Contains(data, []byte(testPassword)) {
-		t.Error("the password is stored in plain text")
+}
+
+// Every table is either in the backup or left out on purpose.
+func TestBackupTables(t *testing.T) {
+	a := newApp(t)
+	rows, err := a.store.db.Query(t.Context(), "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY 1")
+	tables, err := collect(rows, err, func(r pgx.Rows, s *string) error { return r.Scan(s) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := slices.Sorted(slices.Values(slices.Concat(backupTables, otherTables))); !slices.Equal(tables, want) {
+		t.Errorf("tables %v, want %v", tables, want)
 	}
 }
 
@@ -545,6 +643,16 @@ func TestInstructionFailures(t *testing.T) {
 	if n := a.files(t); n != 0 {
 		t.Errorf("%d files, want 0", n)
 	}
+
+	// If the database may have the entry, the file must stay.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := a.library.Add(ctx, Instruction{SetNum: "100-1", Title: "x"}, strings.NewReader("%PDF-1.7 abc")); err == nil {
+		t.Error("a cancelled request must fail")
+	}
+	if n := a.files(t); n != 1 {
+		t.Errorf("%d files, want 1", n)
+	}
 }
 
 func TestInstructionWorker(t *testing.T) {
@@ -552,20 +660,41 @@ func TestInstructionWorker(t *testing.T) {
 	b := a.admin(t)
 	ctx, cancel := context.WithCancel(t.Context())
 	stopped := make(chan struct{})
-	go func() { a.library.Run(ctx); close(stopped) }()
-	b.do(200, "POST", "/add/100-1", "condition", "built") // wakes the worker
-	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if state, _ := a.store.InstructionSearch(t.Context(), "100-1"); state == searchDone {
-			break
+	go func() {
+		defer close(stopped)
+		if err := work(ctx, a.store, a.catalog, a.library, false); ctx.Err() == nil {
+			t.Error(err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatal("the worker did not finish the search")
+	}()
+	// The second set comes when the worker is idle, so it has to be woken.
+	for setNum, want := range map[string]string{"100-1": searchDone, "1000-1": searchNone} {
+		b.do(200, "POST", "/add/"+setNum, "condition", "built")
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			if state, _ := a.store.InstructionSearch(t.Context(), setNum); state == want {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the worker did not finish the search for %s", setNum)
+			}
 		}
+	}
+	// A second worker leaves the work to the first one.
+	b.do(200, "POST", "/add/300-2", "condition", "built")
+	if err := work(t.Context(), a.store, a.catalog, a.library, true); err != nil {
+		t.Error(err)
 	}
 	cancel()
 	<-stopped
-	if n := a.files(t); n != 3 {
-		t.Errorf("%d files, want 3", n)
+	if err := work(t.Context(), a.store, a.catalog, a.library, true); err != nil {
+		t.Error(err)
+	}
+	// Not the files: an interrupted download may leave one behind.
+	var n int
+	if err := a.store.db.QueryRow(t.Context(), "SELECT count(*) FROM instructions").Scan(&n); n != 4 || err != nil {
+		t.Errorf("%d instructions, want 4: %v", n, err)
+	}
+	if ok, err := a.store.PartsImported(t.Context(), "300-2"); !ok || err != nil {
+		t.Errorf("part list imported: %v, %v", ok, err)
 	}
 }
 
@@ -633,15 +762,11 @@ func TestLatePartList(t *testing.T) {
 		if err := a.catalog.ImportParts(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := a.store.db.Exec("INSERT INTO set_figs VALUES ('300-1', 'fig-1', 'Driver', '', 1)"); err != nil {
-			t.Fatal(err)
-		}
+		a.exec(t, "INSERT INTO set_figs VALUES ('300-1', 'fig-1', 'Driver', '', 1)")
 		if missing() != 0 {
 			t.Error("an empty list must wait for the next update")
 		}
-		if _, err := a.store.db.Exec("UPDATE part_imports SET imported_at = imported_at - 60"); err != nil {
-			t.Fatal(err)
-		}
+		a.exec(t, "UPDATE part_imports SET imported_at = imported_at - interval '1 minute'")
 		if missing() != 1 {
 			t.Error("an update must search again")
 		}
@@ -660,7 +785,6 @@ func TestParts(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	<-a.catalog.wake
 	a.catalog.fetchPictures(t.Context())
 
 	parts, err := a.store.Parts(t.Context(), 1)
@@ -710,6 +834,21 @@ func TestParts(t *testing.T) {
 	b.do(200, "POST", "/sets/1/reset")
 	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">0<`)
 
+	// Somebody can count only one color.
+	a.exec(t, "UPDATE set_parts SET color = 'Dark & Blue', rgb = '0000FF' WHERE name = 'Torso' AND fig_num = 'fig-1'")
+	page = b.do(200, "GET", "/sets/1/parts?color=Dark+%26+Blue")
+	mustContain(t, page, `data-color="Red">3<`, `data-color="Dark &amp; Blue">2<`, "Torso", "color=Dark&#43;%26&#43;Blue&amp;show=open")
+	if strings.Contains(page, "Brick 2 x 4") {
+		t.Error("the filter shows another color")
+	}
+	b.do(200, "POST", "/sets/1/figs/fig-1", "color", "Red") // nothing of the figure is red
+	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">0<`)
+	mustContain(t, b.do(200, "POST", "/sets/1/count", "color", "Dark & Blue"), `data-color="Dark &amp; Blue">fertig<`, `counted">2<`, `data-color="Red">3<`)
+	mustContain(t, b.do(200, "GET", "/sets/1/count"), `"open":{"Black":1,"Dark \u0026 Blue":0,"Red":3}`)
+	b.do(404, "GET", "/sets/99/count")
+	a.exec(t, "UPDATE set_parts SET color = 'Red'")
+	b.do(200, "POST", "/sets/1/reset")
+
 	// Children count too, and the page script gets JSON.
 	b.do(200, "POST", "/admin/users", "name", "Kim", "role", "viewer", "password", testPassword)
 	kim := a.browser(t)
@@ -723,7 +862,7 @@ func TestParts(t *testing.T) {
 	}
 	defer res.Body.Close()
 	body, _ := io.ReadAll(res.Body)
-	if got := strings.TrimSpace(string(body)); got != `{"progress":{"total":6,"counted":3,"missing":1},"state":"missing","found":"2"}` {
+	if got := strings.TrimSpace(string(body)); got != `{"progress":{"total":6,"counted":3,"missing":1},"open":{"Red":3},"found":{"`+ids["Brick 2 x 4"]+`":2}}` {
 		t.Errorf("unexpected answer %s", got)
 	}
 	b.do(200, "POST", "/sets/1/delete")
@@ -816,19 +955,16 @@ func TestLargeOrder(t *testing.T) {
 	b := a.admin(t)
 	b.do(200, "POST", "/add/100-1", "condition", "built")
 	list := &partList{map[partKey]*Part{}, map[string]*Fig{}}
-	elements := map[string]string{}
 	for i := range legoListSize + 1 {
 		n := strconv.Itoa(5000 + i)
 		list.parts[partKey{"", n, "4"}] = &Part{Name: n, Color: "Red", Quantity: 1}
-		elements[n+":4"] = "9" + n
+		a.exec(t, "INSERT INTO elements VALUES ('"+n+"', '4', '9"+n+"')")
 	}
 	if err := a.store.savePartLists(t.Context(), map[string]*partList{"100-1": list}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.store.db.Exec("INSERT INTO part_counts SELECT 1, id, 0 FROM set_parts"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := a.store.AddOrder(t.Context(), supplierLEGO, []int64{1}, elements); err != nil {
+	a.exec(t, "INSERT INTO part_counts SELECT 1, id, 0 FROM set_parts")
+	if _, err := a.store.AddOrder(t.Context(), supplierLEGO, []int64{1}); err != nil {
 		t.Fatal(err)
 	}
 	for file, lines := range map[string]int{"1": legoListSize + 1, "2": 2} {
@@ -846,25 +982,41 @@ func TestLargeOrder(t *testing.T) {
 
 func TestBackup(t *testing.T) {
 	a, b := counted(t)
+	b.do(200, "POST", "/orders", "supplier", "lego", "set", "1")
+	b.do(200, "POST", "/sets/2", "condition", "built", "notes", "a \"quoted\",\nnote")
 	if err := a.library.Add(t.Context(), Instruction{SetNum: "100-1", Title: "Scan"}, strings.NewReader("%PDF-1.4 scan")); err != nil {
 		t.Fatal(err)
 	}
 	backup := b.do(200, "GET", "/admin/backup")
+	if strings.Contains(backup, "sessions") {
+		t.Error("the backup contains logins")
+	}
 
-	dir := filepath.Join(t.TempDir(), "new")
-	if err := restore(t.Context(), dir, strings.NewReader(backup)); err != nil {
+	dir, s := filepath.Join(t.TempDir(), "new"), newStore(t)
+	if err := s.Migrate(t.Context()); err != nil { // Compose does it before the restore
 		t.Fatal(err)
 	}
-	if err := restore(t.Context(), dir, strings.NewReader(backup)); err == nil {
-		t.Error("restore must not overwrite data")
-	}
-	s, err := openStore(dir)
-	if err != nil {
+	if err := s.Restore(t.Context(), dir, strings.NewReader(backup)); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close()
-	if v, err := s.Set(t.Context(), 1); err != nil || v.Missing != 2 || !v.HasInstructions {
+	if err := s.checkVersion(t.Context()); err != nil {
+		t.Error(err)
+	}
+	if err := s.Restore(t.Context(), dir, strings.NewReader(backup)); err == nil {
+		t.Error("restore must not overwrite files")
+	}
+	if err := s.Restore(t.Context(), t.TempDir(), strings.NewReader(backup)); err == nil {
+		t.Error("restore must not overwrite a database")
+	}
+	v, err := s.Set(t.Context(), 1)
+	if err != nil || v.Missing != 2 || !v.HasInstructions || time.Since(v.AddedAt) > time.Minute {
 		t.Errorf("restored set %+v, %v", v, err)
+	}
+	if v, err := s.Set(t.Context(), 2); err != nil || v.Notes != "a \"quoted\",\nnote" || v.LocationID != 0 {
+		t.Errorf("restored set %+v, %v", v, err)
+	}
+	if id, err := s.AddSet(t.Context(), v); id != 3 || err != nil {
+		t.Errorf("new set has the number %d, %v, want 3", id, err)
 	}
 	i, err := s.Instruction(t.Context(), 1)
 	if err != nil {
@@ -873,44 +1025,399 @@ func TestBackup(t *testing.T) {
 	if data, err := os.ReadFile(newLibrary(s, dir).path(i)); string(data) != "%PDF-1.4 scan" || err != nil {
 		t.Errorf("restored instruction %q, %v", data, err)
 	}
-	var sessions int
-	if err := s.db.QueryRow("SELECT count(*) FROM sessions").Scan(&sessions); err != nil || sessions != 0 {
-		t.Errorf("%d sessions in the backup, %v", sessions, err)
-	}
 
-	for name, data := range map[string]string{"cut off": backup[:len(backup)/2], "empty": "", "not a backup": strings.Repeat("x", 2048)} {
+	a.exec(t, "UPDATE instructions SET file = '../evil.pdf'")
+	outside := b.do(200, "GET", "/admin/backup")
+	archive := func(entries ...string) string {
+		var buf bytes.Buffer
+		tw := tar.NewWriter(&buf)
+		for pair := range slices.Chunk(entries, 2) {
+			_ = addData(tw, pair[0], []byte(pair[1]))
+		}
+		_ = tw.Close()
+		return buf.String()
+	}
+	fresh := newStore(t)
+	for name, c := range map[string]struct{ data, want string }{
+		"cut off":        {backup[:len(backup)/2], "backup"},
+		"no end":         {archive("version", "1", "tables/users.csv", "id,name,name_key,role,password_hash\n"), "incomplete"},
+		"twice":          {archive("version", "1", "tables/users.csv", "id,name,name_key,role,password_hash\n", "tables/users.csv", "x"), "twice"},
+		"missing table":  {archive("version", "1", "complete", ""), "tables/meta.csv is missing"},
+		"empty":          {"", "not a brickstock backup"},
+		"other file":     {strings.Repeat("x", 2048), "not a brickstock backup"},
+		"newer version":  {archive("version", "999"), "unknown version"},
+		"unknown table":  {archive("version", "1", "tables/sessions.csv", "x"), "unexpected entry"},
+		"other columns":  {archive("version", "1", "tables/meta.csv", "a,b\n1,2\n"), "tables/meta.csv"},
+		"path outside":   {archive("version", "1", "images/../../evil", "x"), "unexpected entry"},
+		"outside folder": {outside, "unexpected file name"},
+	} {
 		dir := t.TempDir()
-		if err := restore(t.Context(), dir, strings.NewReader(data)); err == nil {
-			t.Errorf("%s: restore must fail", name)
+		if err := fresh.Restore(t.Context(), dir, strings.NewReader(c.data)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want %q", name, err, c.want)
 		}
 		if files, _ := os.ReadDir(dir); len(files) != 0 {
 			t.Errorf("%s: %d files left behind", name, len(files))
 		}
+		if version, err := schemaVersion(t.Context(), fresh.db); version != 0 || err != nil {
+			t.Errorf("%s: version %d, %v, want an untouched database", name, version, err)
+		}
 	}
-	var empty bytes.Buffer
-	ew := tar.NewWriter(&empty)
-	_ = ew.WriteHeader(&tar.Header{Name: databaseFile, Mode: 0o600, Size: 4096})
-	_, _ = ew.Write(make([]byte, 4096))
-	_ = ew.WriteHeader(&tar.Header{Name: endOfBackup, Mode: 0o600})
-	_ = ew.Close()
-	if err := restore(t.Context(), t.TempDir(), &empty); err == nil {
-		t.Error("an empty database must be refused")
+}
+
+// Requests that arrive at the same moment must not get around the rules.
+func TestConcurrency(t *testing.T) {
+	a, b := counted(t)
+	b.do(200, "POST", "/admin/users", "name", "Bea", "role", "admin", "password", testPassword)
+	together := func(n int, refused error, f func(i int) error) (ok int) {
+		results := make(chan error)
+		for i := range n {
+			go func() { results <- f(i) }()
+		}
+		for range n {
+			if err := <-results; err == nil {
+				ok++
+			} else if !errors.Is(err, refused) {
+				t.Error(err)
+			}
+		}
+		return ok
 	}
-	if _, err := a.store.db.Exec("UPDATE instructions SET file = '../brickstock.db'"); err != nil {
+	if n := together(8, errNotFound, func(int) error {
+		_, err := a.store.AddOrder(t.Context(), supplierLEGO, []int64{1, 2})
+		return err
+	}); n != 1 {
+		t.Errorf("%d orders for the same parts, want 1", n)
+	}
+	if n := together(2, errLastAdmin, func(i int) error { return a.store.SetRole(t.Context(), int64(i+1), roleViewer) }); n != 1 {
+		t.Errorf("%d admins gave up their role, want 1", n)
+	}
+	errLocked := errors.New("locked")
+	if n := together(20, errLocked, func(int) error {
+		ok, err := a.store.attemptLogin(t.Context(), "Eve")
+		if err == nil && !ok {
+			err = errLocked
+		}
+		return err
+	}); n != maxFailures {
+		t.Errorf("%d attempts, want %d", n, maxFailures)
+	}
+
+	// A login with the old password that overlaps with its change must fail.
+	u, err := a.store.Authenticate(t.Context(), "Anna", testPassword)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := restore(t.Context(), t.TempDir(), strings.NewReader(b.do(200, "GET", "/admin/backup"))); err == nil {
-		t.Error("a file name outside of the folder must be refused")
+	login := make(chan error, 1)
+	err = a.store.tx(t.Context(), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), "UPDATE users SET password_hash = 'new' WHERE id = $1", u.ID); err != nil {
+			return err
+		}
+		go func() {
+			_, err := a.store.NewSession(context.Background(), u)
+			login <- err
+		}()
+		time.Sleep(200 * time.Millisecond)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
-	var evil bytes.Buffer
-	tw := tar.NewWriter(&evil)
-	_ = tw.WriteHeader(&tar.Header{Name: "images/../../evil", Mode: 0o600, Size: 1})
-	_, _ = tw.Write([]byte("x"))
-	_ = tw.Close()
-	if err := restore(t.Context(), t.TempDir(), &evil); err == nil || !strings.Contains(err.Error(), "unexpected entry") {
-		t.Errorf("path outside of the folder: %v", err)
+	if err := <-login; !errors.Is(err, errNotFound) {
+		t.Errorf("login during a password change: %v, want errNotFound", err)
 	}
-	if files, _ := filepath.Glob(filepath.Join(a.dir, ".backup-*")); len(files) != 0 {
-		t.Errorf("left behind: %v", files)
+}
+
+func TestHTTPSHeaders(t *testing.T) {
+	for _, https := range []bool{false, true} {
+		s := &server{https: https}
+		w := httptest.NewRecorder()
+		s.protect(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { s.setCookie(w, "x", 60) })).
+			ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/", nil))
+		cookie := w.Result().Cookies()[0]
+		if w.Header().Get("Cross-Origin-Opener-Policy") != "same-origin" || w.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Error("a header is missing")
+		}
+		if (w.Header().Get("Strict-Transport-Security") != "") != https || strings.HasPrefix(cookie.Name, "__Host-") != https || cookie.Secure != https {
+			t.Errorf("https %t: headers %v", https, w.Header())
+		}
+	}
+}
+
+func TestLanguages(t *testing.T) {
+	a := newApp(t)
+	b := a.browser(t)
+	page := func(path, accept string) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, a.url+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept-Language", accept)
+		res, err := b.c.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		body, err := io.ReadAll(res.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	for accept, want := range map[string]string{
+		"de-CH,de;q=0.9,en;q=0.8": `lang="de"`, "en-US,en;q=0.9,de;q=0.8": `lang="en"`, "fr-CH, en;q=0.9": `lang="en"`, "fr": `lang="en"`,
+	} {
+		mustContain(t, page("/", accept), want)
+	}
+	b.do(200, "POST", "/setup", "code", a.setupCode, "name", "Anna", "password", testPassword)
+	mustContain(t, page("/missing", "en"), "Nothing is missing", "<h1>Missing parts</h1>", "My account")
+	mustContain(t, page("/missing", "de"), "Es fehlt nichts")
+
+	mustContain(t, b.do(200, "POST", "/account/language", "language", "en"), "<h1>My account</h1>", `value="en" selected`)
+	mustContain(t, page("/", "de"), "No sets found", "0 Sets")
+	mustContain(t, b.do(404, "GET", "/sets/9"), "This does not exist")
+	b.do(200, "POST", "/add/100-1", "condition", "disassembled")
+	mustContain(t, b.do(200, "GET", "/"), "No location · Taken apart")
+	b.do(400, "POST", "/account/language", "language", "fr")
+	mustContain(t, b.do(200, "POST", "/account/language", "language", "de"), "<h1>Mein Konto</h1>")
+}
+
+// All messages and choices need a translation. The pages are checked when the
+// app starts.
+func TestDictionary(t *testing.T) {
+	message := regexp.MustCompile(`(?:badRequest\(|userError\{[^,"]+, |s\.render\(w, r, [a-z]+, [^,]+, "[a-z]+", )"([^"]+)"(, "[^"]+"\))?`)
+	files, err := filepath.Glob("*.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var texts []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		source, err := os.ReadFile(f) //nolint:gosec // G304: the source of this package
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, m := range message.FindAllStringSubmatch(string(source), -1) {
+			texts = append(texts, m[1])
+			if m[2] != "" {
+				texts = append(texts, strings.Trim(m[2], `, ")`))
+			}
+		}
+	}
+	if len(texts) < 50 {
+		t.Errorf("only %d messages found", len(texts))
+	}
+	for _, o := range slices.Concat(conditions, roles, shows, languages) {
+		texts = append(texts, o.Label)
+	}
+	for _, text := range texts {
+		if dictionary[text] == "" {
+			t.Errorf("no translation for %q", text)
+		}
+	}
+	if _, err := translatePage(`<p title="x" aria-label="{{if .}}Neu hier{{end}}">Hallo</p>`); err == nil || !strings.Contains(err.Error(), "Neu hier") || !strings.Contains(err.Error(), "Hallo") {
+		t.Errorf("missing translations are not reported: %v", err)
+	}
+}
+
+func TestTelemetry(t *testing.T) {
+	var mu sync.Mutex
+	got := map[string]string{}
+	collector := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		got[r.URL.Path] += string(body)
+	}))
+	defer collector.Close()
+	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", collector.URL)
+	a := newApp(t)
+	logger := slog.Default()
+	stop, err := startTelemetry(t.Context(), "brickstock-test", a.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer slog.SetDefault(logger)
+
+	b := a.browser(t)
+	b.do(200, "POST", "/setup", "code", a.setupCode, "name", "Secretname", "password", testPassword)
+	b.do(200, "POST", "/add/100-1", "condition", "built", "notes", "Secretnote")
+	b.do(200, "GET", "/?q=Secretsearch")
+	b.do(200, "GET", "/sets/1")
+	b.do(200, "GET", "/healthz")
+	a.browser(t).do(401, "POST", "/login", "name", "Secretname", "password", "Secretpassword")
+	stop()
+
+	mu.Lock()
+	defer mu.Unlock()
+	mustContain(t, got["/v1/traces"], "GET /sets/{id}", "brickstock-test", "SELECT")
+	mustContain(t, got["/v1/metrics"], "http.server.request.duration", "brickstock.catalog.age", "brickstock.sets")
+	mustContain(t, got["/v1/logs"], "login failed")
+	for path, body := range got {
+		for _, secret := range []string{"Secret", "secretname", testPassword, a.setupCode, "/healthz"} {
+			if strings.Contains(body, secret) {
+				i := strings.Index(body, secret)
+				t.Errorf("%s contains %q: %q", path, secret, body[max(0, i-60):min(len(body), i+40)])
+			}
+		}
+	}
+}
+
+func (b *browser) restore(want int, path, field, text, backup string) string {
+	b.t.Helper()
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField(field, text)
+	part, err := mw.CreateFormFile("file", "backup.tar")
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	_, _ = io.WriteString(part, backup)
+	_ = mw.Close()
+	res, err := b.c.Post(b.url+path, mw.FormDataContentType(), &body)
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	page, _ := io.ReadAll(res.Body)
+	if res.StatusCode != want {
+		b.t.Fatalf("POST %s: status %d, want %d\n%s", path, res.StatusCode, want, page)
+	}
+	return string(page)
+}
+
+func TestRestoreInBrowser(t *testing.T) {
+	a, b := counted(t)
+	if err := a.library.Add(t.Context(), Instruction{SetNum: "100-1", Title: "Scan"}, strings.NewReader("%PDF-1.4 scan")); err != nil {
+		t.Fatal(err)
+	}
+	backup := b.do(200, "GET", "/admin/backup")
+	scan, err := a.store.Instruction(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Changes after the backup.
+	b.do(200, "POST", "/locations", "name", "Later")
+	b.do(200, "POST", "/sets/1/instructions/1/delete")
+	b.do(404, "GET", "/admin/backup/previous")
+
+	// Nothing of this may change anything.
+	b.restore(400, "/admin/restore", "current", "wrong password", backup)
+	b.restore(400, "/admin/restore", "current", testPassword, backup[:len(backup)/2])
+	b.restore(400, "/admin/restore", "current", testPassword, "no backup")
+	a.browser(t).restore(200, "/admin/restore", "current", testPassword, backup) // the login page
+	a.browser(t).restore(200, "/setup/restore", "code", "", backup)              // there are accounts
+	mustContain(t, b.do(200, "GET", "/locations"), "Later")
+
+	mustContain(t, b.restore(200, "/admin/restore", "current", testPassword, backup), "Backup eingespielt")
+	mustContain(t, b.do(200, "GET", "/admin"), "Anmelden") // all logins are gone
+	b.do(200, "POST", "/login", "name", "Anna", "password", testPassword)
+	if strings.Contains(b.do(200, "GET", "/locations"), "Later") {
+		t.Error("the restore has not replaced the locations")
+	}
+	if data, err := os.ReadFile(a.library.path(scan)); string(data) != "%PDF-1.4 scan" || err != nil {
+		t.Errorf("restored instruction %q, %v", data, err)
+	}
+
+	// Back to the state from before. A failed restore must not lose it.
+	previous := b.do(200, "GET", "/admin/backup/previous")
+	b.restore(400, "/admin/restore", "current", testPassword, backup[:len(backup)/2])
+	if b.do(200, "GET", "/admin/backup/previous") != previous {
+		t.Error("a failed restore has replaced the state from before")
+	}
+	b.restore(200, "/admin/restore", "current", testPassword, previous)
+	b.do(200, "POST", "/login", "name", "Anna", "password", testPassword)
+	mustContain(t, b.do(200, "GET", "/locations"), "Later")
+	files, err := os.ReadDir(a.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range files {
+		if strings.HasPrefix(f.Name(), ".") {
+			t.Errorf("%s left behind", f.Name())
+		}
+	}
+
+	// Move to a new installation, where the worker has the catalog already.
+	fresh := newApp(t)
+	c := fresh.browser(t)
+	mustContain(t, c.restore(400, "/setup/restore", "code", "WRONG", backup), "Einrichtungscode stimmt nicht")
+	c.restore(200, "/setup/restore", "code", fresh.setupCode, backup)
+	c.do(200, "POST", "/login", "name", "Anna", "password", testPassword)
+	mustContain(t, c.do(200, "GET", "/sets/1"), "100-1")
+}
+
+func TestSetNames(t *testing.T) {
+	a := newApp(t)
+	b := a.admin(t)
+	b.do(200, "POST", "/add/100-1", "condition", "built")
+	english, err := a.store.Set(t.Context(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustContain(t, b.do(200, "GET", "/"), english.Name) // not looked up yet
+	// A set from before German names: found already.
+	a.exec(t, "INSERT INTO instruction_searches VALUES ('100-1', 'done', now())")
+	if err := a.library.Work(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	b.do(200, "POST", "/add/100-1", "condition", "built") // knows it at once
+	b.do(200, "POST", "/account/language", "language", "de")
+	for _, path := range []string{"/", "/sets/1", "/sets/2", "/sets/1/parts", "/?q=drache"} {
+		mustContain(t, b.do(200, "GET", path), "Burg &amp; Drache")
+	}
+	b.do(200, "POST", "/account/language", "language", "en")
+	for _, path := range []string{"/", "/sets/1", "/?q=drache"} {
+		if page := b.do(200, "GET", path); !strings.Contains(page, english.Name) || strings.Contains(page, "Burg &amp; Drache") {
+			t.Errorf("%s does not have the English name", path)
+		}
+	}
+	// Without a name on the page the English one stays, and nobody asks again.
+	b.do(200, "POST", "/add/1000-1", "condition", "built")
+	if err := a.library.Work(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := a.store.nextInstructionSearch(t.Context()); next != "" || err != nil {
+		t.Errorf("still looking for %q, %v", next, err)
+	}
+}
+
+func TestPlaceName(t *testing.T) {
+	for _, c := range []struct{ language, name, want string }{
+		{english, "Zimmer Anna", "Anna's room"},
+		{english, "Zimmer von Anna", "Anna's room"},
+		{english, "keller", "Basement"},
+		{english, "Keller Regal 2", "Basement Shelf 2"},
+		{english, "Zimmer 3", "Room 3"},
+		{english, "Zimmer im Keller", "Zimmer im Keller"},
+		{english, "Bei Oma", "Bei Oma"},
+		{english, "Basement", "Basement"},
+		{english, "7", "7"},
+		{english, "", ""},
+		{german, "Anna's room", "Zimmer Anna"},
+		{german, "Living room 2", "Wohnzimmer 2"},
+		{german, "Cellar", "Keller"},
+		{german, "Zimmer Anna", "Zimmer Anna"},
+	} {
+		if got := placeName(c.language, c.name); got != c.want {
+			t.Errorf("%s: %q becomes %q, want %q", c.language, c.name, got, c.want)
+		}
+	}
+
+	a := newApp(t)
+	b := a.admin(t)
+	b.do(200, "POST", "/locations", "name", "Zimmer Anna")
+	b.do(200, "POST", "/add/100-1", "condition", "built", "location", "1")
+	b.do(200, "POST", "/account/language", "language", "en")
+	for _, path := range []string{"/", "/sets/1", "/add/100-1", "/locations"} {
+		mustContain(t, b.do(200, "GET", path), "Anna&#39;s room")
+	}
+	mustContain(t, b.do(200, "GET", "/locations"), `value="Zimmer Anna"`) // to rename
+	b.do(200, "POST", "/account/language", "language", "de")
+	if strings.Contains(b.do(200, "GET", "/sets/1"), "Anna&#39;s room") {
+		t.Error("the German page has the English name")
 	}
 }

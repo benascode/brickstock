@@ -1,0 +1,9 @@
+# Copy to hosts.yml (ignored by git).
+all:
+  hosts:
+    brickstock:
+      ansible_host: 192.0.2.10
+      ansible_user: debian
+      brickstock_domain: bricks.example.org
+      # File on your computer with nothing but the Cloudflare API token.
+      brickstock_cloudflare_token_file: ~/.config/brickstock-cloudflare

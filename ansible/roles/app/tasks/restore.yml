@@ -1,0 +1,47 @@
+---
+- name: Look for files in the backup
+  ansible.builtin.find:
+    paths: /srv/brickstock-backup/files
+    recurse: true
+  register: app_files_backup
+  failed_when: app_files_backup.matched == 0
+
+- name: Create the volume for files
+  ansible.builtin.command: docker volume create --label com.docker.compose.project=brickstock --label com.docker.compose.volume=files brickstock_files
+  changed_when: true
+
+- name: Restore the files
+  ansible.builtin.command: # noqa: command-instead-of-module
+    cmd: rsync --archive /srv/brickstock-backup/files/ /var/lib/docker/volumes/brickstock_files/_data/
+  changed_when: true
+
+- name: Restore the database
+  block:
+    - name: Bring back the newest copy and all changes after it
+      ansible.builtin.command:
+        cmd: docker compose up --detach --wait --wait-timeout 1800 database
+        chdir: /opt/brickstock/docker-compose
+      environment:
+        COMPOSE_FILE: compose.yml:compose.restore.yml
+      changed_when: true
+
+    - name: Set the password of this machine
+      ansible.builtin.command:
+        cmd: docker compose exec -T database psql --username=postgres --quiet --set=ON_ERROR_STOP=1
+        chdir: /opt/brickstock/docker-compose
+        stdin: |
+          \getenv password POSTGRES_PASSWORD
+          ALTER ROLE brickstock PASSWORD :'password';
+      changed_when: true
+  rescue:
+    - name: Remove the incomplete database
+      ansible.builtin.shell:
+        cmd: docker compose rm --stop --force database prepare && docker volume rm brickstock_database
+        chdir: /opt/brickstock/docker-compose
+      environment:
+        COMPOSE_FILE: compose.yml:compose.restore.yml
+      changed_when: true
+
+    - name: Stop here
+      ansible.builtin.fail:
+        msg: The restore is not complete. The backup is unchanged, nothing was started.
