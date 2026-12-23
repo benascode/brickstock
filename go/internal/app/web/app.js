@@ -5,6 +5,7 @@
 // One request at a time: the last answer has the current state.
 let queue = Promise.resolve();
 let waiting = 0;
+let bulk = false; // a bulk button waits for the counts before it
 let leaving = false; // the page is about to be replaced
 
 // Texts of the page in its language.
@@ -20,11 +21,15 @@ document.addEventListener("submit", (event) => {
     // Do not mark parts as complete while their counts are on the way, or
     // when somebody has typed another number.
     event.preventDefault();
-    leaving = true;
+    if (bulk) return;
+    bulk = true;
     queue = queue.then(() => {
+      bulk = false;
       const open = form.matches(".reset") ? undefined : unsaved();
-      if (!open) return form.submit();
-      leaving = false;
+      if (!open) {
+        leaving = true;
+        return form.submit();
+      }
       open.closest(".part").querySelector(".warn").hidden = false;
       open.elements.found.focus();
     });
@@ -32,7 +37,7 @@ document.addEventListener("submit", (event) => {
   }
   if (!form.matches(".count")) return;
   event.preventDefault();
-  if (form.dataset.saving || leaving) return;
+  if (form.dataset.saving || bulk || leaving) return;
   const body = new URLSearchParams(new FormData(form, event.submitter));
   form.dataset.saving = "yes";
   form.elements.found.readOnly = true;
@@ -46,10 +51,20 @@ window.addEventListener("beforeunload", (event) => {
 
 async function save(form, body) {
   const warning = form.closest(".part").querySelector(".warn");
+  const conflict = form.closest(".part").querySelector(".conflict");
   try {
     const count = await ask(form.action, { method: "POST", body, headers: { Accept: "application/json" }, signal: AbortSignal.timeout(15000) });
     show(count, form);
     warning.hidden = true;
+    conflict.hidden = !count.conflict;
+    if (count.conflict) {
+      // Keep the own number. It counts if the person saves it once more.
+      const input = form.elements.found;
+      const others = input.value || text("open");
+      input.value = body.get("all") ?? body.get("found");
+      conflict.textContent = `${text("conflict")} ${others}. ${text("overwrite")}`;
+      return;
+    }
     document.querySelector("#saved").textContent = `${text("saved")}: ${form.elements.found.getAttribute("aria-label")}`;
   } catch {
     warning.hidden = false;
@@ -62,7 +77,7 @@ async function save(form, body) {
 async function ask(url, options) {
   const res = await fetch(url, options);
   document.querySelector("#expired").hidden = !res.redirected; // to the login
-  if (res.redirected || !res.ok) throw new Error(res.status);
+  if (res.redirected || !(res.ok || res.status === 409)) throw new Error(res.status);
   return res.json();
 }
 
@@ -74,9 +89,10 @@ function show(count, saved) {
     const found = count.found[form.dataset.part];
     form.closest(".part").dataset.state = found === undefined ? "open" : found < Number(input.max) ? "missing" : "complete";
     // Leave alone what somebody is typing or saving.
-    if (form !== saved && (form.dataset.saving || input === document.activeElement || edited(form))) continue;
+    if (form !== saved && (form.dataset.saving || input === document.activeElement || edited(form) || failed(form))) continue;
     input.defaultValue = found ?? "";
     input.value = input.defaultValue;
+    form.elements.seen.value = input.defaultValue;
   }
   for (const [key, value] of Object.entries(count.progress)) {
     document.querySelector(`[data-progress="${key}"]`).textContent = value;

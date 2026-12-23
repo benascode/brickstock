@@ -7,7 +7,7 @@
 
 - name: Install packages
   ansible.builtin.apt:
-    name: [curl, nftables, qemu-guest-agent, rsync, unattended-upgrades]
+    name: [cosign, curl, nftables, qemu-guest-agent, rsync, unattended-upgrades]
     install_recommends: false
     update_cache: true
     cache_valid_time: 3600

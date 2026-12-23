@@ -1,0 +1,16 @@
+[Unit]
+Description=Update brickstock to the newest release
+After=brickstock-update-recover.service docker.service network-online.target
+Wants=network-online.target
+RequiresMountsFor=/srv/brickstock-backup
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/brickstock/docker-compose
+Environment=HOME=/root
+# From an image whose origin was checked: by Ansible, then by each update.
+ExecStart=/usr/bin/flock /run/brickstock-update.lock /usr/local/lib/brickstock update
+ExecStopPost=/usr/bin/systemctl start --no-block brickstock-heal.timer brickstock-files.timer brickstock-backup.timer brickstock-restore-test.timer
+# Killed: the second start goes back to the old version.
+Restart=on-abnormal
+RestartSec=10

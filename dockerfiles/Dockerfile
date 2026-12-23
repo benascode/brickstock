@@ -12,6 +12,9 @@ RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath -ldflags=
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=build /out/brickstock /brickstock
+# For the automatic update: the files that belong to this version. Not .env.
+COPY docker-compose/compose*.yml docker-compose/Caddyfile docker-compose/database.sql /docker-compose/
+COPY docker-compose/systemd /docker-compose/systemd
 # A new volume takes over the owner of this folder.
 COPY --from=build --chown=65532:65532 /out/data /data
 ENV BRICKSTOCK_DATA=/data BRICKSTOCK_ADDR=:8080

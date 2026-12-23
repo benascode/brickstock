@@ -187,7 +187,18 @@ type browser struct {
 
 func (a *app) browser(t *testing.T) *browser {
 	jar, _ := cookiejar.New(nil)
-	return &browser{t, http.Client{Jar: jar}, a.url}
+	return &browser{t, http.Client{Jar: jar, Transport: germanBrowser{}}, a.url}
+}
+
+// germanBrowser asks for German pages: that covers the translation too.
+type germanBrowser struct{}
+
+func (germanBrowser) RoundTrip(r *http.Request) (*http.Response, error) {
+	if _, ok := r.Header["Accept-Language"]; !ok {
+		r = r.Clone(r.Context())
+		r.Header.Set("Accept-Language", "de")
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 // do sends a request, follows redirects and returns the final page.
@@ -620,7 +631,7 @@ func TestInstructionFailures(t *testing.T) {
 		t.Errorf("broken file: state %q, %v", state, err)
 	}
 	list, err := a.store.Instructions(t.Context(), "200-1")
-	if err != nil || len(list) != 1 || list[0].Title != "Bauanleitung 2" {
+	if err != nil || len(list) != 1 || list[0].Title != "Building instructions 2" {
 		t.Fatalf("instructions %v, %v", list, err)
 	}
 	// A lost file is loaded again.
@@ -825,11 +836,12 @@ func TestParts(t *testing.T) {
 	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">5<`, `missing">2<`)
 	b.do(200, "POST", "/sets/1/count")
 	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">6<`, `missing">2<`)
-	b.do(200, "POST", brick, "found", "1", "all", "3")
+	b.do(200, "POST", brick, "found", "1", "all", "3", "seen", "1")
 	mustContain(t, b.do(200, "GET", "/missing"), "Es fehlt nichts")
 	b.do(200, "POST", brick, "found", "99")
 	mustContain(t, b.do(200, "GET", "/sets/1"), `missing">0<`)
-	b.do(200, "POST", brick, "found", "")
+	b.do(409, "POST", brick, "found", "") // the page has not seen the 3
+	b.do(200, "POST", brick, "found", "", "seen", "3")
 	mustContain(t, b.do(200, "GET", "/sets/1/parts?show=open"), "Brick 2 x 4")
 	b.do(200, "POST", "/sets/1/reset")
 	mustContain(t, b.do(200, "GET", "/sets/1"), `counted">0<`)
@@ -864,6 +876,26 @@ func TestParts(t *testing.T) {
 	body, _ := io.ReadAll(res.Body)
 	if got := strings.TrimSpace(string(body)); got != `{"progress":{"total":6,"counted":3,"missing":1},"open":{"Red":3},"found":{"`+ids["Brick 2 x 4"]+`":2}}` {
 		t.Errorf("unexpected answer %s", got)
+	}
+
+	// Kim has counted 2 in the meantime: Anna must see it first.
+	mustContain(t, b.do(409, "POST", brick, "found", "1", "seen", ""), "inzwischen gezählt")
+	b.do(409, "POST", brick, "found", "", "seen", "3")
+	b.do(200, "POST", brick, "found", "2", "seen", "") // the same number
+	mustContain(t, b.do(200, "GET", "/sets/1/count"), `:2}}`)
+	b.do(200, "POST", brick, "found", "1", "seen", "2")
+	mustContain(t, b.do(200, "GET", "/sets/1/count"), `:1}}`)
+	req, _ = http.NewRequest(http.MethodPost, a.url+brick, strings.NewReader("found=3&seen=2"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	res, err = kim.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, _ = io.ReadAll(res.Body)
+	if res.StatusCode != http.StatusConflict || !strings.Contains(string(body), `:1},"conflict":true}`) {
+		t.Errorf("status %d, %s", res.StatusCode, body)
 	}
 	b.do(200, "POST", "/sets/1/delete")
 	mustContain(t, b.do(200, "GET", "/sets/2"), `counted">0<`)
@@ -1165,7 +1197,7 @@ func TestLanguages(t *testing.T) {
 		return string(body)
 	}
 	for accept, want := range map[string]string{
-		"de-CH,de;q=0.9,en;q=0.8": `lang="de"`, "en-US,en;q=0.9,de;q=0.8": `lang="en"`, "fr-CH, en;q=0.9": `lang="en"`, "fr": `lang="en"`,
+		"de-CH,de;q=0.9,en;q=0.8": `lang="de"`, "en-US,en;q=0.9,de;q=0.8": `lang="en"`, "fr-CH, en;q=0.9": `lang="en"`, "fr": `lang="en"`, "": `lang="en"`,
 	} {
 		mustContain(t, page("/", accept), want)
 	}
@@ -1420,4 +1452,27 @@ func TestPlaceName(t *testing.T) {
 	if strings.Contains(b.do(200, "GET", "/sets/1"), "Anna&#39;s room") {
 		t.Error("the German page has the English name")
 	}
+}
+
+func TestCatalogNames(t *testing.T) {
+	for name, want := range map[string]string{
+		"Dark Bluish Gray": "Dunkelblaugrau", "Trans-Light Blue": "Transparent Hellblau", "Pearl Gold": "Perl Gold", "New Color": "New Color",
+	} {
+		if got := colorText(german, name); got != want {
+			t.Errorf("%s becomes %q, want %q", name, got, want)
+		}
+	}
+	if got := themeText(german, "City / Police"); got != "City / Polizei" {
+		t.Errorf("unexpected theme %q", got)
+	}
+	if colorText(english, "Red") != "Red" || themeText(english, "Police") != "Police" {
+		t.Error("the English names must stay")
+	}
+	a := newApp(t)
+	b := a.admin(t)
+	b.do(200, "POST", "/add/100-1", "condition", "built")
+	a.exec(t, "UPDATE sets SET theme = 'City / Police'")
+	mustContain(t, b.do(200, "GET", "/sets/1"), "City / Polizei")
+	mustContain(t, b.do(200, "GET", "/?q=polizei"), `href="/sets/1"`)
+	mustContain(t, b.do(200, "GET", "/?q=police"), `href="/sets/1"`)
 }

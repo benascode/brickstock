@@ -4,3 +4,7 @@
 !go/cmd/
 !go/internal/
 **/*_test.go
+!docker-compose/compose*.yml
+!docker-compose/Caddyfile
+!docker-compose/database.sql
+!docker-compose/systemd/brickstock-*

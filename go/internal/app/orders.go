@@ -258,7 +258,7 @@ func (s *Store) ForgetUnavailable(ctx context.Context) error {
 func (s *server) catalogReady(r *http.Request) error {
 	updated, err := s.store.CatalogUpdatedAt(r.Context())
 	if err == nil && updated.IsZero() {
-		return userError{http.StatusServiceUnavailable, "Der Katalog wird gerade geladen. Versuche es in einer Minute nochmals."}
+		return userError{http.StatusServiceUnavailable, "The catalog is being loaded. Try again in a minute."}
 	}
 	return err
 }
@@ -284,7 +284,7 @@ func formSets(r *http.Request) ([]int64, error) {
 	for _, v := range r.Form["set"] {
 		id, err := strconv.ParseInt(v, 10, 64)
 		if err != nil {
-			return nil, badRequest("Ungültige Auswahl.")
+			return nil, badRequest("Invalid choice.")
 		}
 		ids = append(ids, id)
 	}
@@ -324,7 +324,7 @@ func (s *server) planOrder(w http.ResponseWriter, r *http.Request, u *User) erro
 		}
 	}
 	slices.SortFunc(d.Sets, func(a, b orderSet) int { return strings.Compare(a.Name, b.Name) })
-	return s.render(w, r, u, http.StatusOK, "plan", "Bestellen", d)
+	return s.render(w, r, u, http.StatusOK, "plan", "Order parts", d)
 }
 
 func (s *server) addOrder(w http.ResponseWriter, r *http.Request, _ *User) error {
@@ -341,7 +341,7 @@ func (s *server) addOrder(w http.ResponseWriter, r *http.Request, _ *User) error
 	}
 	o, err := s.store.AddOrder(r.Context(), supplier, sets)
 	if errors.Is(err, errNotFound) {
-		return badRequest("Für diese Auswahl gibt es nichts zu bestellen.")
+		return badRequest("There is nothing to order for this selection.")
 	}
 	if err != nil {
 		return err
@@ -361,7 +361,7 @@ func (s *server) listOrders(w http.ResponseWriter, r *http.Request, u *User) err
 	if err != nil {
 		return err
 	}
-	return s.render(w, r, u, http.StatusOK, "orders", "Bestellungen", orders)
+	return s.render(w, r, u, http.StatusOK, "orders", "Orders", orders)
 }
 
 type orderPage struct {
@@ -402,7 +402,7 @@ func (s *server) showOrder(w http.ResponseWriter, r *http.Request, u *User) erro
 	if err != nil {
 		return err
 	}
-	title := translate(languageOf(r, u), "Bestellung") + " " + strconv.FormatInt(d.Order.ID, 10) + ": " + label(suppliers, d.Order.Supplier)
+	title := translate(languageOf(r, u), "Order") + " " + strconv.FormatInt(d.Order.ID, 10) + ": " + label(suppliers, d.Order.Supplier)
 	return s.render(w, r, u, http.StatusOK, "order", title, d)
 }
 
@@ -470,7 +470,7 @@ func (s *server) updateOrder(w http.ResponseWriter, r *http.Request, _ *User) er
 		}
 	}
 	if len(keys) == 0 {
-		return badRequest("Wähle zuerst Teile aus.")
+		return badRequest("Select parts first.")
 	}
 	switch action {
 	case "all", "received":
@@ -478,7 +478,7 @@ func (s *server) updateOrder(w http.ResponseWriter, r *http.Request, _ *User) er
 	case "remove":
 		err = s.store.RemovePositions(r.Context(), d.Order.ID, keys, d.Order.Supplier == supplierLEGO)
 	default:
-		err = badRequest("Ungültige Auswahl.")
+		err = badRequest("Invalid choice.")
 	}
 	if err != nil {
 		return err
@@ -498,22 +498,22 @@ func (s *server) readUnavailable(w http.ResponseWriter, r *http.Request, _ *User
 	}
 	form, err := r.MultipartReader()
 	if err != nil {
-		return badRequest("Das Formular ist unvollständig.")
+		return badRequest("The form is incomplete.")
 	}
 	part, err := form.NextPart()
 	if err != nil || part.FormName() != "file" {
-		return badRequest("Wähle die CSV-Datei von LEGO.")
+		return badRequest("Choose the CSV file from LEGO.")
 	}
 	limited := &io.LimitedReader{R: part, N: maxUnavailable}
 	records, err := csv.NewReader(limited).ReadAll()
 	if err != nil || limited.N == 0 || len(records) == 0 {
-		return badRequest("Das ist keine lesbare CSV-Datei.")
+		return badRequest("This is not a readable CSV file.")
 	}
 	// The own list for the upload has no error column. Reading it by mistake
 	// must not drop the whole order.
 	element := slices.IndexFunc(records[0], func(h string) bool { return strings.Trim(h, "\ufeff ") == "elementId" })
 	if element < 0 || !slices.Contains(records[0], "error") {
-		return badRequest("Das ist nicht die Datei mit den nicht verfügbaren Teilen von LEGO.")
+		return badRequest("This is not the file with unavailable parts from LEGO.")
 	}
 	refused := map[string]bool{}
 	for _, rec := range records[1:] {
@@ -526,7 +526,7 @@ func (s *server) readUnavailable(w http.ResponseWriter, r *http.Request, _ *User
 		}
 	}
 	if len(keys) == 0 {
-		return badRequest("Keines der Teile in der Datei gehört zu dieser Bestellung.")
+		return badRequest("None of the parts in the file belongs to this order.")
 	}
 	if err := s.store.RemovePositions(r.Context(), d.Order.ID, keys, true); err != nil {
 		return err

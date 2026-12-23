@@ -1,18 +1,18 @@
 {{define "content"}}
-<p>Lege das erste Konto an. Den Einrichtungscode findest du im Log: <code>docker compose logs web</code></p>
+<p>Create the first account. The setup code is in the log: <code>docker compose logs web</code></p>
 <form method="post" class="card">
-  <label>Einrichtungscode <input name="code" required autocomplete="off" autofocus></label>
+  <label>Setup code <input name="code" required autocomplete="off" autofocus></label>
   <label>Name <input name="name" required maxlength="60" autocomplete="username"></label>
-  <label>Passwort (mindestens {{.Data}} Zeichen) <input type="password" name="password" required minlength="{{.Data}}" autocomplete="new-password"></label>
-  <button>Konto anlegen</button>
+  <label>Password (at least {{.Data}} characters) <input type="password" name="password" required minlength="{{.Data}}" autocomplete="new-password"></label>
+  <button>Create account</button>
 </form>
-<details><summary>Stattdessen ein Backup einspielen</summary>
+<details><summary>Restore a backup instead</summary>
   <form method="post" action="/setup/restore" enctype="multipart/form-data" class="card">
-    <p>Bringt Konten, Sets und Anleitungen einer anderen Installation hierher.</p>
-    <label>Code aus dem Log <input name="code" required autocomplete="off"></label>
-    <label>Backup-Datei <input type="file" name="file" accept=".tar,application/x-tar" required></label>
-    <p class="muted">Bei vielen Anleitungen dauert es einige Minuten. Lass die Seite so lange offen.</p>
-    <button>Backup einspielen</button>
+    <p>Brings the accounts, sets and instructions of another installation here.</p>
+    <label>Code from the log <input name="code" required autocomplete="off"></label>
+    <label>Backup file <input type="file" name="file" accept=".tar,application/x-tar" required></label>
+    <p class="muted">With many instructions this takes some minutes. Keep the page open until then.</p>
+    <button>Restore a backup</button>
   </form>
 </details>
 {{end}}

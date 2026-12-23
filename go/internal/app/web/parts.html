@@ -1,53 +1,55 @@
-{{define "partlabel"}}{{.Name}}, {{.Color}}{{with .FigName}}, {{.}}{{end}}{{end}}
+{{define "partlabel"}}{{.Name}}, {{color .Color}}{{with .FigName}}, {{.}}{{end}}{{end}}
 
 {{define "part"}}{{$p := .Part}}
 <li class="part" id="p{{$p.ID}}" data-state="{{$p.State}}">
   <span class="picture small"><img src="{{$p.PictureURL}}" alt="" loading="lazy"></span>
   <div>
     <strong>{{$p.Name}}</strong>
-    <p class="muted">{{template "swatch" $p.RGB}}{{$p.Color}} · {{$p.PartNum}}</p>
+    <p class="muted">{{template "swatch" $p.RGB}}{{color $p.Color}} · {{$p.PartNum}}</p>
     <form method="post" action="{{.Set.URL}}/parts/{{$p.ID}}" class="count" data-part="{{$p.ID}}">
       <input type="hidden" name="show" value="{{.Show}}"><input type="hidden" name="color" value="{{.Color}}">
-      <label><input type="number" name="found" min="0" max="{{$p.Quantity}}" inputmode="numeric" value="{{if $p.Counted}}{{$p.Found}}{{end}}" aria-label="Gefunden: {{template "partlabel" $p}}"> von {{$p.Quantity}}</label>
+      <input type="hidden" name="seen" value="{{if $p.Counted}}{{$p.Found}}{{end}}" autocomplete="off">
+      <label><input type="number" name="found" min="0" max="{{$p.Quantity}}" inputmode="numeric" autocomplete="off" value="{{if $p.Counted}}{{$p.Found}}{{end}}" aria-label="Found: {{template "partlabel" $p}}"> of {{$p.Quantity}}</label>
       <button class="secondary" aria-label="OK: {{template "partlabel" $p}}">OK</button>
-      <button name="all" value="{{$p.Quantity}}" aria-label="{{if eq $p.Quantity 1}}Ist da{{else}}Alle {{$p.Quantity}}{{end}}: {{template "partlabel" $p}}">{{if eq $p.Quantity 1}}Ist da{{else}}Alle {{$p.Quantity}}{{end}}</button>
+      <button name="all" value="{{$p.Quantity}}" aria-label="{{if eq $p.Quantity 1}}It is here{{else}}All {{$p.Quantity}}{{end}}: {{template "partlabel" $p}}">{{if eq $p.Quantity 1}}It is here{{else}}All {{$p.Quantity}}{{end}}</button>
     </form>
-    <p class="warn" role="alert" hidden>Noch nicht gespeichert. Prüfe Eingabe und Verbindung.</p>
+    <p class="warn" role="alert" hidden>Not saved yet. Check your input and the connection.</p>
+    <p class="conflict" role="alert" hidden></p>
   </div>
 </li>{{end}}
 
-{{define "intro"}}<p><a href="{{.Data.Set.URL}}">Zurück zum Set</a></p>
+{{define "intro"}}<p><a href="{{.Data.Set.URL}}">Back to the set</a></p>
 {{$d := .Data}}{{if and $d.Ready $d.Progress.Total}}
-<p id="together">Zählt ihr zu mehreren? Jede Person nimmt eine Farbe. Die Zahl zeigt, was noch offen ist.</p>
+<p id="together">Counting together? Everybody takes a color. The number shows what is still open.</p>
 <nav class="colors" aria-labelledby="together">
-  <a href="{{partslink $d.Set $d.Show ""}}"{{if not $d.Color}} aria-current="true"{{end}}>Alle Farben</a>
-  {{range $d.Colors}}<a href="{{partslink $d.Set $d.Show .Name}}"{{if eq .Name $d.Color}} aria-current="true"{{end}}>{{template "swatch" .RGB}}{{.Name}} <small data-color="{{.Name}}">{{if .Open}}{{.Open}}{{else}}fertig{{end}}</small></a>
+  <a href="{{partslink $d.Set $d.Show ""}}"{{if not $d.Color}} aria-current="true"{{end}}>All colors</a>
+  {{range $d.Colors}}<a href="{{partslink $d.Set $d.Show .Name}}"{{if eq .Name $d.Color}} aria-current="true"{{end}}>{{template "swatch" .RGB}}{{color .Name}} <small data-color="{{.Name}}">{{if .Open}}{{.Open}}{{else}}done{{end}}</small></a>
   {{end}}</nav>
 {{end}}{{end}}
 {{define "content"}}{{$d := .Data}}
-{{if not $d.Ready}}<p>Die Teileliste wird gerade geladen. <a href="{{$d.Set.URL}}/parts">Seite neu laden</a></p>
-{{else if not $d.Progress.Total}}<p>Für dieses Set gibt es im Katalog keine Teileliste.</p>
+{{if not $d.Ready}}<p>The part list is being loaded. <a href="{{$d.Set.URL}}/parts">Reload the page</a></p>
+{{else if not $d.Progress.Total}}<p>The catalog has no part list for this set.</p>
 {{else}}
-<div class="sticky" data-live="{{$d.Set.URL}}/count" data-done="{{t "fertig"}}" data-saved="{{t "Gespeichert"}}">{{template "progress" $d.Progress}}
+<div class="sticky" data-live="{{$d.Set.URL}}/count" data-done="{{t "done"}}" data-saved="{{t "Saved"}}" data-conflict="{{t "Somebody else has counted this part in the meantime. Their number:"}}" data-open="{{t "open"}}" data-overwrite="{{t "To use yours instead, save it again."}}">{{template "progress" $d.Progress}}
 <p id="saved" class="hidden" role="status"></p>
-<p id="expired" class="error" role="alert" hidden>Du bist abgemeldet. <a href="/login" target="_blank" rel="noopener">Neu anmelden</a>, dann kannst du hier weiterzählen.</p>
-<nav class="tabs" aria-label="Teile filtern">{{range $d.Shows}}<a href="{{partslink $d.Set .Value $d.Color}}"{{if eq .Value $d.Show}} aria-current="page"{{end}}>{{t .Label}}</a> {{end}}</nav></div>
+<p id="expired" class="error" role="alert" hidden>You are signed out. <a href="/login" target="_blank" rel="noopener">Sign in again</a>, then you can go on counting here.</p>
+<nav class="tabs" aria-label="Filter parts">{{range $d.Shows}}<a href="{{partslink $d.Set .Value $d.Color}}"{{if eq .Value $d.Show}} aria-current="page"{{end}}>{{t .Label}}</a> {{end}}</nav></div>
 {{range $f := $d.Figs}}
 <section class="card fig">
   <div class="fighead"><span class="picture small"><img src="{{.PictureURL}}" alt="" loading="lazy"></span>
-  <div><h2>{{if gt .Quantity 1}}{{.Quantity}}× {{end}}{{.Name}}</h2><p class="muted">Minifigur</p></div>
-  <form method="post" action="{{$d.Set.URL}}/figs/{{.Num}}" class="rest"><input type="hidden" name="show" value="{{$d.Show}}"><input type="hidden" name="color" value="{{$d.Color}}"><button>Rest ist da</button></form></div>
+  <div><h2>{{if gt .Quantity 1}}{{.Quantity}}× {{end}}{{.Name}}</h2><p class="muted">Minifigure</p></div>
+  <form method="post" action="{{$d.Set.URL}}/figs/{{.Num}}" class="rest"><input type="hidden" name="show" value="{{$d.Show}}"><input type="hidden" name="color" value="{{$d.Color}}"><button>The rest is here</button></form></div>
   <ul class="parts">{{range .Parts}}{{template "part" (part $d.Set $d.Show $d.Color .)}}{{end}}</ul>
 </section>
 {{end}}
-{{if $d.Parts}}<h2>Bausteine</h2>
+{{if $d.Parts}}<h2>Bricks</h2>
 <ul class="parts">{{range $d.Parts}}{{template "part" (part $d.Set $d.Show $d.Color .)}}{{end}}</ul>
-{{else if not $d.Figs}}<p>Keine Teile in dieser Ansicht.</p>{{end}}
+{{else if not $d.Figs}}<p>No parts in this view.</p>{{end}}
 {{if .User.CanEdit}}
-<details><summary>Alles auf einmal</summary>
-  <form method="post" action="{{$d.Set.URL}}/count" class="rest"><input type="hidden" name="show" value="{{$d.Show}}"><input type="hidden" name="color" value="{{$d.Color}}"><p>Schon gezählte Teile bleiben, wie sie sind.</p>
-  <button class="secondary">{{if $d.Color}}Alle offenen Teile in {{$d.Color}} sind da{{else}}Alle offenen Teile sind da{{end}}</button></form>
-  {{if not $d.Color}}<form method="post" action="{{$d.Set.URL}}/reset" class="rest reset"><p>Das betrifft alle, die gerade mitzählen.</p><button class="danger">Zählung löschen und neu beginnen</button></form>{{end}}
+<details><summary>Everything at once</summary>
+  <form method="post" action="{{$d.Set.URL}}/count" class="rest"><input type="hidden" name="show" value="{{$d.Show}}"><input type="hidden" name="color" value="{{$d.Color}}"><p>Parts that are already counted stay as they are.</p>
+  <button class="secondary">{{if $d.Color}}All open parts in {{color $d.Color}} are here{{else}}All open parts are here{{end}}</button></form>
+  {{if not $d.Color}}<form method="post" action="{{$d.Set.URL}}/reset" class="rest reset"><p>This affects everybody who is counting.</p><button class="danger">Delete the count and start again</button></form>{{end}}
 </details>
 {{end}}
 {{end}}

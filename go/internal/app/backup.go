@@ -453,7 +453,7 @@ func (s *server) previousBackup(w http.ResponseWriter, r *http.Request, _ *User)
 // receiveBackup reads a form with a text field and a file after it. The check of the
 // text comes before the file is read.
 func (s *server) receiveBackup(w http.ResponseWriter, r *http.Request, field string, check func(string) error) (*os.File, error) {
-	incomplete := badRequest("Das Formular ist unvollständig.")
+	incomplete := badRequest("The form is incomplete.")
 	if err := allowSlow(w); err != nil {
 		return nil, err
 	}
@@ -473,7 +473,7 @@ func (s *server) receiveBackup(w http.ResponseWriter, r *http.Request, field str
 		return nil, err
 	}
 	if part, err = form.NextPart(); err != nil || part.FormName() != "file" || part.FileName() == "" {
-		return nil, badRequest("Wähle eine Backup-Datei.")
+		return nil, badRequest("Choose a backup file.")
 	}
 	if err := os.MkdirAll(s.data, 0o700); err != nil {
 		return nil, err
@@ -493,9 +493,9 @@ func (s *server) receiveBackup(w http.ResponseWriter, r *http.Request, field str
 	var tooLarge *http.MaxBytesError
 	switch {
 	case errors.As(err, &tooLarge):
-		err = userError{http.StatusRequestEntityTooLarge, "Die Datei ist zu gross. Erlaubt sind 20 GB."}
+		err = userError{http.StatusRequestEntityTooLarge, "The file is too large. The limit is 20 GB."}
 	case errors.Is(err, io.ErrUnexpectedEOF):
-		err = badRequest("Der Upload wurde unterbrochen.")
+		err = badRequest("The upload was interrupted.")
 	}
 	if err != nil {
 		return nil, errors.Join(err, f.Close())
@@ -513,7 +513,7 @@ func (s *server) replace(w http.ResponseWriter, r *http.Request, f *os.File, che
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "restore failed", "error", err)
-		return badRequest("Das Backup liess sich nicht einspielen. Details stehen im Log.")
+		return badRequest("The backup could not be restored. The log has the details.")
 	}
 	slog.InfoContext(ctx, "backup restored")
 	code, err := s.store.SetupCode(ctx)
@@ -524,7 +524,7 @@ func (s *server) replace(w http.ResponseWriter, r *http.Request, f *os.File, che
 		localLog.Info("no accounts in the backup: enter this setup code", "code", code)
 		return redirect(w, r, "/setup")
 	}
-	return s.render(w, r, nil, http.StatusOK, "restored", "Backup eingespielt", nil)
+	return s.render(w, r, nil, http.StatusOK, "restored", "Backup restored", nil)
 }
 
 func (s *server) restoreBackup(w http.ResponseWriter, r *http.Request, u *User) error {
@@ -549,7 +549,7 @@ func allowedIf(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 		return err
 	}
 	if !ok {
-		return userError{http.StatusForbidden, "Dafür fehlt dir die Berechtigung."}
+		return userError{http.StatusForbidden, "You are not allowed to do this."}
 	}
 	return nil
 }
