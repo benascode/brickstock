@@ -375,6 +375,8 @@ func (s *server) fail(w http.ResponseWriter, r *http.Request, u *User, err error
 		ue = userError{http.StatusNotFound, "This does not exist (any more)."}
 	case errors.Is(err, errDuplicate):
 		ue = userError{http.StatusConflict, "This name is already taken."}
+	case errors.Is(err, errOwned):
+		ue = userError{http.StatusConflict, "This set is already in the inventory."}
 	case errors.Is(err, errCounted):
 		ue = userError{http.StatusConflict, "Somebody else has counted this part in the meantime. Go back, reload the page and compare the numbers."}
 	case errors.Is(err, errInUse):
@@ -851,6 +853,7 @@ func (s *server) showSet(w http.ResponseWriter, r *http.Request, u *User) error 
 type searchData struct {
 	Query  string
 	Sets   []CatalogSet
+	Owned  map[string]int64 // sets that are in the inventory already
 	More   bool
 	Loaded bool
 }
@@ -873,6 +876,13 @@ func (s *server) searchCatalog(w http.ResponseWriter, r *http.Request, u *User) 
 		if d.More = len(d.Sets) > searchLimit; d.More {
 			d.Sets = d.Sets[:searchLimit]
 		}
+		nums := make([]string, len(d.Sets))
+		for i, c := range d.Sets {
+			nums[i] = c.SetNum
+		}
+		if d.Owned, err = ownedSets(r.Context(), s.store.db, nums...); err != nil {
+			return err
+		}
 	}
 	return s.render(w, r, u, http.StatusOK, "search", "Add a set", d)
 }
@@ -882,11 +892,15 @@ func (s *server) addForm(w http.ResponseWriter, r *http.Request, u *User) error 
 	if err != nil {
 		return err
 	}
+	owned, err := ownedSets(r.Context(), s.store.db, c.SetNum)
+	if err != nil {
+		return err
+	}
 	locations, err := s.store.Locations(r.Context())
 	if err != nil {
 		return err
 	}
-	return s.render(w, r, u, http.StatusOK, "add", "Add a set", setData{Set: Set{CatalogSet: c}, Locations: locations, Conditions: conditions})
+	return s.render(w, r, u, http.StatusOK, "add", "Add a set", setData{Set: Set{CatalogSet: c, ID: owned[c.SetNum]}, Locations: locations, Conditions: conditions})
 }
 
 // readSetForm reads the fields that belong to a physical set.

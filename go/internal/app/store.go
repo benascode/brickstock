@@ -169,6 +169,7 @@ var (
 	errNotFound  = errors.New("not found")
 	errDuplicate = errors.New("already exists")
 	errInUse     = errors.New("still in use")
+	errOwned     = errors.New("already in the inventory")
 	errCounted   = errors.New("counted by somebody else")
 	errLastAdmin = errors.New("last admin")
 	errSetupDone = errors.New("setup already done")
@@ -513,12 +514,36 @@ func nullID(id int64) *int64 {
 	return &id
 }
 
-// AddSet adds a physical set and returns its ID.
+// ownedSets returns the inventory number of each of the sets that is there.
+func ownedSets(ctx context.Context, q querier, setNums ...string) (map[string]int64, error) {
+	rows, err := q.Query(ctx, "SELECT set_num, min(id) FROM sets WHERE set_num = ANY($1) GROUP BY set_num", setNums)
+	if err != nil {
+		return nil, err
+	}
+	owned := map[string]int64{}
+	var num string
+	var id int64
+	_, err = pgx.ForEachRow(rows, []any{&num, &id}, func() error {
+		owned[num] = id
+		return nil
+	})
+	return owned, err
+}
+
+// AddSet adds a physical set and returns its ID. Every set can be there only
+// once: errOwned. Older versions allowed more, these stay.
 func (s *Store) AddSet(ctx context.Context, v Set) (id int64, err error) {
-	err = s.tx(ctx, func(tx pgx.Tx) error {
+	err = s.tx(ctx, func(tx pgx.Tx) error { // one after the other
+		owned, err := ownedSets(ctx, tx, v.SetNum)
+		if err != nil {
+			return err
+		}
+		if len(owned) > 0 {
+			return errOwned
+		}
 		if err := tx.QueryRow(ctx, `INSERT INTO sets
-		(set_num, name, year, theme, num_parts, img_url, location_id, condition, notes, added_at, name_de)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now(), (SELECT max(name_de) FROM sets WHERE set_num = $1)) RETURNING id`, v.SetNum, v.Name, v.Year, v.Theme, v.NumParts, v.ImgURL,
+		(set_num, name, year, theme, num_parts, img_url, location_id, condition, notes, added_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now()) RETURNING id`, v.SetNum, v.Name, v.Year, v.Theme, v.NumParts, v.ImgURL,
 			nullID(v.LocationID), v.Condition, v.Notes).Scan(&id); err != nil {
 			return err
 		}

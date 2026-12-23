@@ -53,7 +53,8 @@ The user interface is in English and German.
 
 - Add a set by the number on its box. Name, year, theme, number of parts and
   picture come from a local copy of the public catalog.
-- Own the same set more than once, each with its own location, condition and
+- Every set can be added only once: the search shows which ones are there already.
+  Copies from before version 1.2 stay. Each set has a location, a condition and
   notes. Create, rename and delete locations freely.
 - Building instructions are downloaded from LEGO once and then stay on your disk,
   even if they disappear from the internet. Scans of old ones can be uploaded as PDF.

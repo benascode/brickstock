@@ -278,7 +278,13 @@ func TestSetsAndLocations(t *testing.T) {
 	b.do(400, "POST", "/add/100-1", "condition", "built", "location", "77")
 	mustContain(t, b.do(200, "POST", "/add/100-1", "condition", "built", "location", "1", "notes", "<b>top</b>"),
 		"Car, red", "&lt;b&gt;top&lt;/b&gt;")
-	b.do(200, "POST", "/add/100-1", "condition", "sealed") // the same set twice
+	// Every set only once. The search and the form lead to the one that is there.
+	mustContain(t, b.do(409, "POST", "/add/100-1", "condition", "sealed"), "Dieses Set ist schon im Inventar.")
+	mustContain(t, b.do(200, "GET", "/add?q=100"), `href="/sets/2"`, "Schon im Inventar", `href="/add/1000-1"`)
+	if page := b.do(200, "GET", "/add/100-1"); !strings.Contains(page, `href="/sets/2"`) || strings.Contains(page, `name="condition"`) {
+		t.Error("the form of a set that is there must only lead to it")
+	}
+	a.copySet(t, "sealed")
 	mustContain(t, b.do(200, "GET", "/"), "2 Sets, 100 Teile")
 	mustContain(t, b.do(200, "GET", "/?location=1"), "1 Set,")
 	mustContain(t, b.do(200, "GET", "/?location=-1&condition=sealed"), "1 Set,")
@@ -789,7 +795,7 @@ func TestParts(t *testing.T) {
 	a.catalog.delay = 0
 	b := a.admin(t)
 	b.do(200, "POST", "/add/100-1", "condition", "built")
-	b.do(200, "POST", "/add/100-1", "condition", "built")
+	a.copySet(t, "built")
 	mustContain(t, b.do(200, "GET", "/sets/1/parts"), "wird gerade geladen")
 	for range 2 { // the second time there is nothing to do
 		if err := a.catalog.ImportParts(t.Context()); err != nil {
@@ -901,6 +907,13 @@ func TestParts(t *testing.T) {
 	mustContain(t, b.do(200, "GET", "/sets/2"), `counted">0<`)
 }
 
+// copySet adds the first set a second time, as older versions allowed. Such sets stay.
+func (a *app) copySet(t *testing.T, condition string) {
+	t.Helper()
+	a.exec(t, `INSERT INTO sets (set_num, name, year, theme, num_parts, img_url, condition, notes, added_at)
+		SELECT set_num, name, year, theme, num_parts, img_url, '`+condition+`', '', now() FROM sets ORDER BY id LIMIT 1`)
+}
+
 // counted returns an app with two copies of a set, one with 2 and one with 3
 // missing red bricks and with a missing torso without a LEGO number.
 func counted(t *testing.T) (*app, *browser) {
@@ -908,7 +921,7 @@ func counted(t *testing.T) (*app, *browser) {
 	a := newApp(t)
 	b := a.admin(t)
 	b.do(200, "POST", "/add/100-1", "condition", "built")
-	b.do(200, "POST", "/add/100-1", "condition", "built")
+	a.copySet(t, "built")
 	if err := a.catalog.ImportParts(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -1047,6 +1060,7 @@ func TestBackup(t *testing.T) {
 	if v, err := s.Set(t.Context(), 2); err != nil || v.Notes != "a \"quoted\",\nnote" || v.LocationID != 0 {
 		t.Errorf("restored set %+v, %v", v, err)
 	}
+	v.SetNum = "1000-1"
 	if id, err := s.AddSet(t.Context(), v); id != 3 || err != nil {
 		t.Errorf("new set has the number %d, %v, want 3", id, err)
 	}
@@ -1396,9 +1410,8 @@ func TestSetNames(t *testing.T) {
 	if err := a.library.Work(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	b.do(200, "POST", "/add/100-1", "condition", "built") // knows it at once
 	b.do(200, "POST", "/account/language", "language", "de")
-	for _, path := range []string{"/", "/sets/1", "/sets/2", "/sets/1/parts", "/?q=drache"} {
+	for _, path := range []string{"/", "/sets/1", "/sets/1/parts", "/?q=drache"} {
 		mustContain(t, b.do(200, "GET", path), "Burg &amp; Drache")
 	}
 	b.do(200, "POST", "/account/language", "language", "en")
@@ -1444,7 +1457,7 @@ func TestPlaceName(t *testing.T) {
 	b.do(200, "POST", "/locations", "name", "Zimmer Anna")
 	b.do(200, "POST", "/add/100-1", "condition", "built", "location", "1")
 	b.do(200, "POST", "/account/language", "language", "en")
-	for _, path := range []string{"/", "/sets/1", "/add/100-1", "/locations"} {
+	for _, path := range []string{"/", "/sets/1", "/add/1000-1", "/locations"} {
 		mustContain(t, b.do(200, "GET", path), "Anna&#39;s room")
 	}
 	mustContain(t, b.do(200, "GET", "/locations"), `value="Zimmer Anna"`) // to rename

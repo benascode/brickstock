@@ -6,7 +6,7 @@
 </form>
 {{if .Data.Sets}}
 <ul class="rows">
-  {{range .Data.Sets}}<li><a href="/add/{{.SetNum}}"><strong>{{.Name}}</strong>{{template "facts" .}}</a></li>{{end}}
+  {{range .Data.Sets}}{{$id := index $.Data.Owned .SetNum}}<li><a href="{{if $id}}/sets/{{$id}}{{else}}/add/{{.SetNum}}{{end}}"><strong>{{.Name}}</strong>{{template "facts" .}}{{if $id}}<p>Already in the inventory</p>{{end}}</a></li>{{end}}
 </ul>
 {{if .Data.More}}<p class="muted">There are more results. Search more precisely, best with the number on the box.</p>{{end}}
 {{else if .Data.Query}}<p>Nothing found.</p>{{end}}
