@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"database/sql"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -17,6 +17,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 const (
@@ -47,6 +50,9 @@ type Instruction struct {
 	Size      int64
 }
 
+// ownFile is the title of uploads without a usable file name.
+const ownFile = "Eigene Datei"
+
 // Megabytes returns the size for the user.
 func (i Instruction) Megabytes() string {
 	return strings.Replace(fmt.Sprintf("%.1f MB", float64(i.Size)/1e6), ".", ",", 1)
@@ -54,51 +60,57 @@ func (i Instruction) Megabytes() string {
 
 // Instructions lists the instructions of a set.
 func (s *Store) Instructions(ctx context.Context, setNum string) ([]Instruction, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, set_num, title, extra, source_url, file, size
-		FROM instructions WHERE set_num = ? ORDER BY id`, setNum)
-	return collect(rows, err, func(r *sql.Rows, i *Instruction) error {
+	rows, err := s.db.Query(ctx, `SELECT id, set_num, title, extra, source_url, file, size
+		FROM instructions WHERE set_num = $1 ORDER BY id`, setNum)
+	return collect(rows, err, func(r pgx.Rows, i *Instruction) error {
 		return r.Scan(&i.ID, &i.SetNum, &i.Title, &i.Extra, &i.SourceURL, &i.File, &i.Size)
 	})
 }
 
 // Instruction returns one instruction.
 func (s *Store) Instruction(ctx context.Context, id int64) (i Instruction, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT id, set_num, title, extra, source_url, file, size
-		FROM instructions WHERE id = ?`, id).Scan(&i.ID, &i.SetNum, &i.Title, &i.Extra, &i.SourceURL, &i.File, &i.Size)
+	err = s.db.QueryRow(ctx, `SELECT id, set_num, title, extra, source_url, file, size
+		FROM instructions WHERE id = $1`, id).Scan(&i.ID, &i.SetNum, &i.Title, &i.Extra, &i.SourceURL, &i.File, &i.Size)
 	return i, dbError(err)
 }
 
 func (s *Store) addInstruction(ctx context.Context, i Instruction) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO instructions (set_num, title, extra, source_url, file, size)
-		VALUES (?, ?, ?, ?, ?, ?)`, i.SetNum, i.Title, i.Extra, i.SourceURL, i.File, i.Size)
+	_, err := s.db.Exec(ctx, `INSERT INTO instructions (set_num, title, extra, source_url, file, size)
+		VALUES ($1, $2, $3, $4, $5, $6)`, i.SetNum, i.Title, i.Extra, i.SourceURL, i.File, i.Size)
 	return dbError(err)
 }
 
 // InstructionSearch returns the state of the search for a set.
 func (s *Store) InstructionSearch(ctx context.Context, setNum string) (string, error) {
 	var state string
-	err := s.db.QueryRowContext(ctx, "SELECT state FROM instruction_searches WHERE set_num = ?", setNum).Scan(&state)
-	if errors.Is(err, sql.ErrNoRows) {
+	err := s.db.QueryRow(ctx, "SELECT state FROM instruction_searches WHERE set_num = $1", setNum).Scan(&state)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return searchPending, nil
 	}
 	return state, err
 }
 
 func (s *Store) setInstructionSearch(ctx context.Context, setNum, state string) error {
-	_, err := s.db.ExecContext(ctx, `INSERT INTO instruction_searches (set_num, state, checked_at) VALUES (?, ?, ?)
-		ON CONFLICT (set_num) DO UPDATE SET state = excluded.state, checked_at = excluded.checked_at`,
-		setNum, state, time.Now().Unix())
-	return err
+	return s.tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `INSERT INTO instruction_searches (set_num, state, checked_at) VALUES ($1, $2, now())
+			ON CONFLICT (set_num) DO UPDATE SET state = excluded.state, checked_at = excluded.checked_at`, setNum, state); err != nil {
+			return err
+		}
+		if state == searchPending {
+			return notify(ctx, tx)
+		}
+		return nil
+	})
 }
 
 // nextInstructionSearch returns a set of the inventory that is new, was
 // requested or failed a while ago, or "" if there is none.
 func (s *Store) nextInstructionSearch(ctx context.Context) (setNum string, err error) {
-	err = s.db.QueryRowContext(ctx, `SELECT s.set_num FROM sets s
+	err = s.db.QueryRow(ctx, `SELECT s.set_num FROM sets s
 		LEFT JOIN instruction_searches i ON i.set_num = s.set_num
-		WHERE i.state IS NULL OR i.state = 'pending' OR (i.state = 'failed' AND i.checked_at < ?)
-		ORDER BY i.state = 'failed', s.id DESC LIMIT 1`, time.Now().Add(-retryAfter).Unix()).Scan(&setNum)
-	if errors.Is(err, sql.ErrNoRows) {
+		WHERE i.state IS NULL OR i.state = 'pending' OR (i.state IN ('done', 'none') AND s.name_de IS NULL) OR (i.state = 'failed' AND i.checked_at < $1)
+		ORDER BY coalesce(i.state = 'failed', false), s.id DESC LIMIT 1`, time.Now().Add(-retryAfter)).Scan(&setNum)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}
 	return setNum, err
@@ -107,7 +119,7 @@ func (s *Store) nextInstructionSearch(ctx context.Context) (setNum string, err e
 // numberReused reports whether several sets have the number of setNum.
 func (s *Store) numberReused(ctx context.Context, setNum string) (reused bool, err error) {
 	number, _, _ := strings.Cut(setNum, "-")
-	err = s.db.QueryRowContext(ctx, "SELECT count(*) > 1 FROM catalog_sets WHERE set_num GLOB ? || '-*'", number).Scan(&reused)
+	err = s.db.QueryRow(ctx, "SELECT count(*) > 1 FROM catalog_sets WHERE starts_with(set_num, $1 || '-')", number).Scan(&reused)
 	return reused, err
 }
 
@@ -128,7 +140,7 @@ func newLibrary(store *Store, data string) *Library {
 		dir:     filepath.Join(data, "instructions"),
 		pageURL: "https://www.lego.com/de-ch/service/building-instructions/",
 		pdfURL:  "https://assets.prod.dbix.i.lego.com/pdf/",
-		client:  &http.Client{Timeout: 30 * time.Minute, CheckRedirect: sameHost},
+		client:  &http.Client{Timeout: 30 * time.Minute, CheckRedirect: sameHost, Transport: observedTransport()},
 		wake:    make(chan struct{}, 1),
 		delay:   2 * time.Second,
 	}
@@ -145,27 +157,40 @@ func (l *Library) Wake() {
 // Run fetches the instructions of the sets in the inventory, one at a time.
 func (l *Library) Run(ctx context.Context) {
 	for ctx.Err() == nil {
-		setNum, err := l.store.nextInstructionSearch(ctx)
-		if err != nil && ctx.Err() == nil {
+		if err := l.Work(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("cannot look for missing instructions", "error", err)
 		}
-		if setNum == "" {
-			select {
-			case <-ctx.Done():
-			case <-l.wake:
-			case <-time.After(time.Hour):
-			}
-			continue
+		select {
+		case <-ctx.Done():
+		case <-l.wake:
+		case <-time.After(time.Hour):
 		}
-		state, err := l.Search(ctx, setNum)
+	}
+}
+
+// Work fetches instructions until there are no more sets without a search.
+func (l *Library) Work(ctx context.Context) error {
+	for {
+		setNum, err := l.store.nextInstructionSearch(ctx)
+		if err != nil || setNum == "" {
+			return err
+		}
+		searching, span := job(ctx, "instructions")
+		state, err := l.Search(searching, setNum)
+		span.End()
 		if ctx.Err() != nil {
-			return // stays pending
+			return ctx.Err() // stays pending
 		}
 		if err != nil {
-			slog.Warn("cannot fetch instructions, trying again later", "set", setNum, "error", err)
+			slog.WarnContext(searching, "cannot fetch instructions, trying again later", "set", setNum, "error", err)
+		}
+		if state != searchFailed { // looked up, even if there is none
+			if err := l.store.setGermanName(ctx, setNum, ""); err != nil {
+				return err
+			}
 		}
 		if err := l.store.setInstructionSearch(ctx, setNum, state); err != nil {
-			slog.Error("cannot store the search result", "set", setNum, "error", err)
+			return err
 		}
 		l.pause(ctx)
 	}
@@ -251,6 +276,27 @@ func (l *Library) sameSet(ctx context.Context, setNum string, page []byte) (bool
 	return year >= c.Year-1 && year <= c.Year+1, err
 }
 
+var headingPattern = regexp.MustCompile(`<h1 data-test="page-heading"[^>]*>([^<]+)<`)
+
+// germanName returns the name of the set on its page, or nothing.
+func germanName(page []byte) string {
+	m := headingPattern.FindSubmatch(page)
+	if m == nil {
+		return ""
+	}
+	name := strings.Join(strings.Fields(strings.ToValidUTF8(html.UnescapeString(string(m[1])), "")), " ")
+	if len(name) > 200 || strings.ContainsRune(name, 0) {
+		return ""
+	}
+	return name
+}
+
+// setGermanName keeps a known name if the new one is empty.
+func (s *Store) setGermanName(ctx context.Context, setNum, name string) error {
+	_, err := s.exec(ctx, "UPDATE sets SET name_de = coalesce(nullif($1, ''), name_de, '') WHERE set_num = $2", name, setNum)
+	return err
+}
+
 // Search looks for the instructions of a set at the manufacturer and stores
 // the ones that are not there yet.
 func (l *Library) Search(ctx context.Context, setNum string) (string, error) {
@@ -266,6 +312,9 @@ func (l *Library) Search(ctx context.Context, setNum string) (string, error) {
 		return searchFailed, err
 	} else if !ok {
 		return searchNone, nil
+	}
+	if err := l.store.setGermanName(ctx, setNum, germanName(page)); err != nil {
+		return searchFailed, err
 	}
 	links, found := findLinks(page, l.pdfURL)
 	if found == 0 {
@@ -338,7 +387,7 @@ func (l *Library) Add(ctx context.Context, i Instruction, r io.Reader) (err erro
 	}
 	path := f.Name()
 	defer func() {
-		if err != nil {
+		if err != nil && path != "" {
 			err = errors.Join(err, os.Remove(path))
 		}
 	}()
@@ -358,14 +407,19 @@ func (l *Library) Add(ctx context.Context, i Instruction, r io.Reader) (err erro
 		return err
 	}
 	path = final
-	return l.store.addInstruction(ctx, i)
+	err = l.store.addInstruction(ctx, i)
+	var refused *pgconn.PgError
+	if err != nil && !errors.Is(err, errDuplicate) && !errors.As(err, &refused) {
+		path = "" // the connection broke: the entry may be there, keep the file
+	}
+	return err
 }
 
 func (l *Library) path(i Instruction) string { return filepath.Join(l.dir, i.File) }
 
 // Delete removes an instruction and its file.
 func (l *Library) Delete(ctx context.Context, i Instruction) error {
-	if err := changed(l.store.db.ExecContext(ctx, "DELETE FROM instructions WHERE id = ?", i.ID)); err != nil {
+	if err := changed(l.store.db.Exec(ctx, "DELETE FROM instructions WHERE id = $1", i.ID)); err != nil {
 		return err
 	}
 	if err := os.Remove(l.path(i)); !errors.Is(err, fs.ErrNotExist) {
@@ -374,14 +428,16 @@ func (l *Library) Delete(ctx context.Context, i Instruction) error {
 	return nil
 }
 
-// Clean removes what an interrupted download or upload left behind.
+// Clean removes what an interrupted download or upload left behind. An upload
+// to the web process may be under way, so it leaves new files alone.
 func (l *Library) Clean() error {
 	files, err := os.ReadDir(l.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	for _, f := range files {
-		if strings.HasPrefix(f.Name(), ".tmp-") {
+		info, ierr := f.Info()
+		if ierr == nil && strings.HasPrefix(f.Name(), ".tmp-") && time.Since(info.ModTime()) > 24*time.Hour {
 			err = errors.Join(err, os.Remove(filepath.Join(l.dir, f.Name())))
 		}
 	}
@@ -443,7 +499,6 @@ func (s *server) searchInstructions(w http.ResponseWriter, r *http.Request, _ *U
 	if err := s.store.setInstructionSearch(r.Context(), v.SetNum, searchPending); err != nil {
 		return err
 	}
-	s.library.Wake()
 	return redirect(w, r, v.URL())
 }
 
@@ -483,7 +538,7 @@ func uploadTitle(file string) string {
 	title := strings.TrimSpace(strings.TrimSuffix(file, filepath.Ext(file)))
 	title = strings.ToValidUTF8(title, "")
 	if title == "" {
-		return "Eigene Datei"
+		return ownFile
 	}
 	if runes := []rune(title); len(runes) > 100 {
 		title = string(runes[:100])

@@ -1,0 +1,13 @@
+# Builds the image from this repository instead of downloading it:
+#   docker compose -f compose.yml -f compose.build.yml up --build --detach
+x-build: &build
+  image: brickstock
+  build:
+    # Some Compose versions refuse a Dockerfile outside of the context.
+    context: ..
+    dockerfile: dockerfiles/Dockerfile
+
+services:
+  web: *build
+  worker: *build
+  migrate: *build

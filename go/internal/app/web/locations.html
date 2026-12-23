@@ -9,13 +9,13 @@
       <input name="name" value="{{.Name}}" aria-label="Name" required maxlength="60">
       <button class="secondary">Umbenennen</button>
     </form>
-    <p><a href="/?location={{.ID}}">{{sets .Count}}</a></p>
+    <p>{{with place .Name}}{{if ne . $l.Name}}{{.}} · {{end}}{{end}}<a href="/?location={{.ID}}">{{sets .Count}}</a></p>
     <details><summary>Löschen</summary>
       <form method="post" action="/locations/{{.ID}}/delete" class="filter">
         {{if .Count}}<label>Sets umziehen nach
           <select name="move_to" required>
             <option value="">Bitte wählen</option>
-            {{range $.Data}}{{if ne .ID $l.ID}}<option value="{{.ID}}">{{.Name}}</option>{{end}}{{end}}
+            {{range $.Data}}{{if ne .ID $l.ID}}<option value="{{.ID}}">{{place .Name}}</option>{{end}}{{end}}
           </select>
         </label>{{end}}
         <button class="danger">Standort löschen</button>

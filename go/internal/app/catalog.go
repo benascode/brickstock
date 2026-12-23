@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"database/sql"
 	"encoding/csv"
 	"errors"
 	"fmt"
@@ -17,8 +16,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -39,8 +39,7 @@ type Catalog struct {
 	imageURL string // images must be below this address
 	images   string
 	client   *http.Client
-	mu       sync.Mutex // held while the catalog files are replaced or read
-	files    string     // folder of the catalog files
+	files    string // folder of the catalog files
 	pictures string
 	broken   map[string]time.Time // pictures that could not be used
 	delay    time.Duration        // between two pictures
@@ -65,31 +64,17 @@ func newCatalog(store *Store, data string) *Catalog {
 		broken:   map[string]time.Time{},
 		delay:    100 * time.Millisecond,
 		wake:     make(chan struct{}, 1),
-		client:   &http.Client{Timeout: 2 * time.Minute, CheckRedirect: sameHost},
+		client:   &http.Client{Timeout: 2 * time.Minute, CheckRedirect: sameHost, Transport: observedTransport()},
 	}
 }
 
-// Run updates the catalog when it is old and fetches missing images.
+// Run does the work whenever there is some.
 func (c *Catalog) Run(ctx context.Context) {
 	for {
 		wait := time.Hour
-		updated, err := c.UpdatedAt(ctx)
-		if err == nil && time.Since(updated) > catalogMaxAge {
-			err = c.Update(ctx)
-		}
-		if err != nil && !errors.Is(err, errTooSoon) && ctx.Err() == nil {
-			slog.Warn("catalog update failed, trying again later", "error", err)
+		if !c.Work(ctx) {
 			wait = 10 * time.Minute
 		}
-		if err := c.completeFiles(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("cannot download the catalog files, trying again later", "error", err)
-			wait = 10 * time.Minute
-		} else if err := c.ImportParts(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("cannot import part lists, trying again later", "error", err)
-			wait = 10 * time.Minute
-		}
-		c.fetchMissingImages(ctx)
-		c.fetchPictures(ctx)
 		select {
 		case <-ctx.Done():
 			return
@@ -97,6 +82,37 @@ func (c *Catalog) Run(ctx context.Context) {
 		case <-time.After(wait):
 		}
 	}
+}
+
+// Work updates the catalog when it is old or an admin asked for it, imports
+// part lists and fetches missing images. It returns false if it should try
+// again soon.
+func (c *Catalog) Work(ctx context.Context) bool {
+	ctx, span := job(ctx, "catalog")
+	defer span.End()
+	ok := true
+	check := func(message string, err error) bool {
+		if err != nil && ctx.Err() == nil {
+			slog.WarnContext(ctx, message+", trying again later", "error", err)
+			ok = false
+		}
+		return err == nil
+	}
+	check("cannot remove expired logins", c.store.CleanUp(ctx))
+	updated, err := c.store.CatalogUpdatedAt(ctx)
+	requested, rerr := c.store.meta(ctx, catalogRequested)
+	if err = errors.Join(err, rerr); err == nil && (requested != "" || time.Since(updated) > catalogMaxAge) {
+		if err = c.Update(ctx); errors.Is(err, errTooSoon) {
+			err = nil
+		}
+	}
+	check("catalog update failed", err)
+	if check("cannot download the catalog files", c.completeFiles(ctx)) {
+		check("cannot import part lists", c.ImportParts(ctx))
+	}
+	c.fetchMissingImages(ctx)
+	c.fetchPictures(ctx)
+	return ok
 }
 
 // Wake tells Run that there is a new set.
@@ -107,20 +123,43 @@ func (c *Catalog) Wake() {
 	}
 }
 
-// UpdatedAt returns the time of the last update, or the zero time.
-func (c *Catalog) UpdatedAt(ctx context.Context) (time.Time, error) {
-	v, err := c.store.meta(ctx, "catalog_updated_at")
+// Keys in the table meta.
+const (
+	catalogUpdated   = "catalog_updated_at"
+	catalogRequested = "catalog_requested"
+)
+
+// CatalogUpdatedAt returns the time of the last update, or the zero time.
+func (s *Store) CatalogUpdatedAt(ctx context.Context) (time.Time, error) {
+	return catalogUpdatedAt(ctx, s.db)
+}
+
+func catalogUpdatedAt(ctx context.Context, q querier) (time.Time, error) {
+	v, err := readMeta(ctx, q, catalogUpdated)
 	if err != nil || v == "" {
 		return time.Time{}, err
 	}
 	return time.Parse(time.RFC3339, v)
 }
 
+// RequestCatalog asks the worker to update the catalog now.
+func (s *Store) RequestCatalog(ctx context.Context) error {
+	return s.tx(ctx, func(tx pgx.Tx) error { // not in the middle of an update
+		if t, err := catalogUpdatedAt(ctx, tx); err != nil {
+			return err
+		} else if time.Since(t) < catalogMinAge {
+			return errTooSoon
+		}
+		if _, err := tx.Exec(ctx, "INSERT INTO meta (key, value) VALUES ($1, 'yes') ON CONFLICT DO NOTHING", catalogRequested); err != nil {
+			return err
+		}
+		return notify(ctx, tx)
+	})
+}
+
 // Update replaces the catalog with the current one.
 func (c *Catalog) Update(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if t, err := c.UpdatedAt(ctx); err != nil {
+	if t, err := c.store.CatalogUpdatedAt(ctx); err != nil {
 		return err
 	} else if time.Since(t) < catalogMinAge {
 		return errTooSoon
@@ -158,23 +197,46 @@ func (c *Catalog) Update(ctx context.Context) error {
 		return errors.New("the downloaded catalog is empty")
 	}
 
-	err = c.store.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM catalog_sets"); err != nil {
+	// If there are several numbers, the highest is the newest and most likely
+	// still sold.
+	elements := map[[2]string]string{}
+	err = c.readCSV("elements", func(r []string) error {
+		key := [2]string{r[1], r[2]}
+		if old := elements[key]; len(r[0]) > len(old) || len(r[0]) == len(old) && r[0] > old {
+			elements[key] = r[0]
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	elementRows := make([][]any, 0, len(elements))
+	for k, e := range elements {
+		elementRows = append(elementRows, []any{k[0], k[1], e})
+	}
+
+	err = c.store.tx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM catalog_sets"); err != nil {
 			return err
 		}
-		ins, err := tx.PrepareContext(ctx, `INSERT INTO catalog_sets
-			(set_num, name, year, theme, num_parts, img_url) VALUES (?, ?, ?, ?, ?, ?)`)
-		if err != nil {
+		if _, err := tx.Exec(ctx, "DELETE FROM elements"); err != nil {
 			return err
 		}
-		defer ins.Close()
-		for _, s := range sets {
-			if _, err := ins.ExecContext(ctx, s.SetNum, s.Name, s.Year, s.Theme, s.NumParts, s.ImgURL); err != nil {
-				return fmt.Errorf("set %s: %w", s.SetNum, err)
-			}
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"catalog_sets"}, []string{"set_num", "name", "year", "theme", "num_parts", "img_url"},
+			pgx.CopyFromSlice(len(sets), func(i int) ([]any, error) {
+				s := sets[i]
+				return []any{s.SetNum, s.Name, s.Year, s.Theme, s.NumParts, s.ImgURL}, nil
+			})); err != nil {
+			return err
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('catalog_updated_at', ?)
-			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, time.Now().UTC().Format(time.RFC3339))
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"elements"}, []string{"part_num", "color_id", "element_id"}, pgx.CopyFromRows(elementRows)); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "DELETE FROM meta WHERE key = $1", catalogRequested); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO meta (key, value) VALUES ($1, $2)
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, catalogUpdated, time.Now().UTC().Format(time.RFC3339Nano))
 		return err
 	})
 	if err == nil {
@@ -316,8 +378,6 @@ func (c *Catalog) refreshFiles(ctx context.Context) error {
 // completeFiles downloads the catalog files if an older version of the app has
 // not stored all of them.
 func (c *Catalog) completeFiles(ctx context.Context) error {
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	for _, name := range catalogFiles {
 		if !isFile(csvPath(c.files, name)) {
 			return c.refreshFiles(ctx)

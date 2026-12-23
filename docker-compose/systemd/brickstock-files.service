@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy of the brickstock files (instructions, pictures)
+After=docker.service
+RequiresMountsFor=/srv/brickstock-backup
+
+[Service]
+Type=oneshot
+# Without --delete: a file deleted by mistake stays in the backup.
+ExecStart=/usr/bin/rsync --archive /var/lib/docker/volumes/brickstock_files/_data/ /srv/brickstock-backup/files/

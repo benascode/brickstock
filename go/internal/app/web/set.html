@@ -1,8 +1,12 @@
+{{define "intro"}}{{template "facts" .Data.Set}}{{end}}
 {{define "content"}}{{$s := .Data.Set}}
-{{template "facts" $s}}
 <div class="columns">
   <div class="picture large"><img src="{{$s.ImageURL}}" alt="Bild von {{$s.Name}}"></div>
-  <div>
+  <div class="stack">
+  <section class="card"><h2>Teileliste</h2>
+    {{if .Data.Progress.Total}}{{template "progress" .Data.Progress}}
+    <a class="button" href="{{$s.URL}}/parts">Teile zählen</a>{{else}}<p class="muted"><a href="{{$s.URL}}/parts">Die Teileliste</a> ist noch nicht da.</p>{{end}}
+  </section>
   {{if .User.CanEdit}}
   <form method="post" class="card">
     {{template "setfields" .Data}}
@@ -15,8 +19,8 @@
     </form>
   </details>
   {{else}}
-  <dl>
-    <dt>Standort</dt><dd>{{or $s.Location "Kein Standort"}}</dd>
+  <dl class="card">
+    <dt>Standort</dt><dd>{{or (place $s.Location) (t "Kein Standort")}}</dd>
     <dt>Zustand</dt><dd>{{condition $s.Condition}}</dd>
     {{with $s.Notes}}<dt>Notizen</dt><dd class="notes">{{.}}</dd>{{end}}
   </dl>
@@ -24,17 +28,14 @@
   <p class="muted">Erfasst am {{date $s.AddedAt}}</p>
   </div>
 </div>
-<h2>Teile</h2>
-{{template "progress" .Data.Progress}}
-<p><a href="{{$s.URL}}/parts">Teile zählen</a></p>
 <h2>Anleitungen</h2>
 {{if eq .Data.Search "pending"}}<p>Die Anleitungen werden gerade bei LEGO gesucht und geladen. Das kann einige Minuten dauern. <a href="{{$s.URL}}">Seite neu laden</a></p>
 {{else if eq .Data.Search "failed"}}<p class="error">Die Anleitungen konnten nicht vollständig geladen werden. Es wird später nochmals versucht.</p>
 {{else if not .Data.Instructions}}<p>{{if eq .Data.Search "none"}}Bei LEGO wurde für dieses Set keine Anleitung gefunden.{{else}}Keine Anleitung gespeichert.{{end}}{{if .User.CanEdit}} Lade einen Scan als PDF hoch.{{end}}</p>{{end}}
-<ul class="rows">
+<ul class="grid files">
   {{range .Data.Instructions}}<li class="item">
-    <a href="/instructions/{{.ID}}" target="_blank" rel="noopener"><strong>{{.Title}}</strong></a>
-    <span class="muted">PDF, {{.Megabytes}}{{if not .SourceURL}}, selbst hochgeladen{{end}}</span>
+    <a class="pdf" href="/instructions/{{.ID}}" target="_blank" rel="noopener">{{template "i-pdf"}}<strong>{{instructiontitle .}}</strong></a>
+    <span class="muted">PDF, {{megabytes .}}{{if not .SourceURL}}, selbst hochgeladen{{end}}</span>
     {{if $.User.CanEdit}}<details><summary>Löschen</summary>
       <form method="post" action="{{$s.URL}}/instructions/{{.ID}}/delete">
         <p>Die Datei wird vom Server gelöscht.</p>

@@ -4,7 +4,7 @@
 {{if eq $o.Supplier "lego"}}
 <ol class="steps">
   <li>Liste herunterladen: {{range $d.Lists}}<a href="{{$o.URL}}/lego/{{.}}" download>Datei {{.}}</a> {{end}}</li>
-  <li>Bei <a href="https://www.lego.com/de-ch/pick-and-build/pick-a-brick" target="_blank" rel="noopener noreferrer">LEGO Pick a Brick</a> auf «Liste hochladen» gehen{{if gt (len $d.Lists) 1}}, eine Datei nach der anderen{{end}}.</li>
+  <li>Bei <a href="https://www.lego.com/{{language}}-ch/pick-and-build/pick-a-brick" target="_blank" rel="noopener noreferrer">LEGO Pick a Brick</a> auf «Liste hochladen» gehen{{if gt (len $d.Lists) 1}}, eine Datei nach der anderen{{end}}.</li>
   <li>Bietet LEGO eine Datei mit nicht verfügbaren Teilen an, hier hochladen. Diese Teile kommen dann auf die Liste für BrickLink.
     <form method="post" action="{{$o.URL}}/unavailable" enctype="multipart/form-data" class="filter">
       <input type="file" name="file" accept=".csv,text/csv" required aria-label="CSV-Datei von LEGO"><button class="secondary">Einlesen</button></form></li>

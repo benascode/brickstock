@@ -1,0 +1,32 @@
+---
+- name: Install certbot
+  ansible.builtin.apt:
+    name: [certbot, python3-certbot-dns-cloudflare]
+    install_recommends: false
+
+- name: Store the token for the DNS of the domain
+  ansible.builtin.copy:
+    dest: /root/cloudflare.ini
+    content: "dns_cloudflare_api_token = {{ lookup('ansible.builtin.file', brickstock_cloudflare_token_file) | trim }}\n"
+    mode: "0600"
+  no_log: true
+
+- name: Get the certificate
+  ansible.builtin.command:
+    argv:
+      - certbot
+      - certonly
+      - --non-interactive
+      - --agree-tos
+      - --register-unsafely-without-email
+      - --dns-cloudflare
+      - --dns-cloudflare-credentials=/root/cloudflare.ini
+      - --domain={{ brickstock_domain }}
+      - --deploy-hook
+      - >-
+        docker ps --quiet
+        --filter label=com.docker.compose.project=brickstock
+        --filter label=com.docker.compose.service=caddy
+        | xargs --no-run-if-empty docker restart
+      - "{{ '--test-cert' if brickstock_certificate_staging else '--keep-until-expiring' }}"
+    creates: /etc/letsencrypt/live/{{ brickstock_domain }}/fullchain.pem

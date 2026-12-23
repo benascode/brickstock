@@ -1,0 +1,17 @@
+#!/usr/sbin/nft -f
+# Managed by Ansible. Only this table: Docker has its own ones, which open the
+# published port 443.
+table inet brickstock
+delete table inet brickstock
+
+table inet brickstock {
+	chain input {
+		type filter hook input priority filter; policy drop;
+		ct state established,related accept
+		ct state invalid drop
+		iif lo accept
+		meta l4proto { icmp, ipv6-icmp } accept
+		ip saddr { {{ brickstock_ssh_networks | join(', ') }} } tcp dport 22 accept
+		tcp dport 443 accept
+	}
+}

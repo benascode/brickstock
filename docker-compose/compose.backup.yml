@@ -1,0 +1,62 @@
+# Continuous backup of the database to a folder on another device, for example a
+# mounted NAS: BRICKSTOCK_BACKUP. Every change arrives there within seconds.
+x-postgres: &postgres
+  image: postgres:19.0-alpine3.25@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
+  # Owner of the files in the backup folder, by default postgres.
+  user: ${BRICKSTOCK_BACKUP_USER:-70:70}
+  network_mode: none # talks to the database through its socket
+  volumes:
+    - socket:/var/run/postgresql
+    - ${BRICKSTOCK_BACKUP:?set the backup folder}:/backup
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  database:
+    # If the backup folder is away for long, the changes must not fill the disk.
+    command: postgres -c max_slot_wal_keep_size=2GB
+    volumes:
+      - socket:/var/run/postgresql
+
+  # With this slot the database keeps all changes that are not in the backup yet.
+  # Without it, after a restore or a long time without the backup folder, there
+  # is a gap: a new series starts and the old ones stay as they are.
+  slot:
+    <<: *postgres
+    command:
+      - sh
+      - -ec
+      - |
+        sql() { psql --username=postgres --no-align --tuples-only --set=ON_ERROR_STOP=1 --command="$$1"; }
+        good=$$(sql "SELECT count(*) FROM pg_replication_slots WHERE slot_name = 'backup' AND wal_status <> 'lost'")
+        if [ "$$good" = 1 ] && [ -d /backup/current/changes ]; then exit; fi
+        series=series/$$(date +%Y-%m-%d-%H%M%S)
+        mkdir -p "/backup/$$series/changes" "/backup/$$series/copies"
+        sql "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = 'backup'"
+        # The time of the folder tells since when the old series is history.
+        if [ -d /backup/current ]; then touch "$$(readlink -f /backup/current)"; fi
+        ln -sfn "$$series" /backup/current
+        sql "SELECT pg_create_physical_replication_slot('backup', true)"
+        echo "new series $$series"
+    restart: "no"
+    depends_on:
+      database:
+        condition: service_healthy
+
+  changes:
+    <<: *postgres
+    command: pg_receivewal --slot=backup --username=postgres --directory=/backup/current/changes --synchronous
+    restart: unless-stopped
+    depends_on:
+      slot:
+        condition: service_completed_successfully
+
+  # A full copy, every night: docker compose run --rm copy
+  copy:
+    <<: *postgres
+    command: pg_basebackup --username=postgres --pgdata=/backup/new --checkpoint=fast --wal-method=fetch
+    profiles: [tools]
+
+volumes:
+  socket:

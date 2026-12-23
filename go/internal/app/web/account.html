@@ -1,9 +1,14 @@
 {{define "content"}}
+<form method="post" action="/account/language" class="card">
+  <label>Sprache <select name="language">{{range .Data.Languages}}<option value="{{.Value}}"{{if eq .Value $.User.Language}} selected{{end}}>{{t .Label}}</option>{{end}}</select></label>
+  <button>Sprache ändern</button>
+</form>
+<h2>Passwort ändern</h2>
 <p>Nach dem Ändern des Passworts werden alle anderen Geräte abgemeldet.</p>
 <form method="post" class="card">
   <input type="hidden" name="username" value="{{.User.Name}}" autocomplete="username">
   <label>Bisheriges Passwort <input type="password" name="current" required autocomplete="current-password"></label>
-  <label>Neues Passwort (mindestens {{.Data}} Zeichen) <input type="password" name="password" required minlength="{{.Data}}" autocomplete="new-password"></label>
+  <label>Neues Passwort (mindestens {{.Data.MinPassword}} Zeichen) <input type="password" name="password" required minlength="{{.Data.MinPassword}}" autocomplete="new-password"></label>
   <button>Passwort ändern</button>
 </form>
 {{end}}

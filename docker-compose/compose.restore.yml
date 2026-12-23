@@ -1,0 +1,58 @@
+# Creates the database from the backup folder: the newest full copy and all
+# changes after it. Works only with an empty volume. See the README.
+services:
+  prepare:
+    image: postgres:19.0-alpine3.25@sha256:5ff02674c0b20dbb699e58729e56619dec69c9f3f691f303b629c0326f552c89
+    command:
+      - sh
+      - -ec
+      - |
+        # Fails if there is anything in it.
+        if [ -e /var/lib/postgresql/19/docker ]; then rmdir /var/lib/postgresql/19/docker; fi
+        mkdir -p /var/lib/postgresql/19
+        cd /var/lib/postgresql/19
+        rm -rf new
+        # The newest series that has a full copy.
+        copy=$$(ls -d /backup/series/*/copies/* | tail -n 1)
+        changes=$${copy%/copies/*}/changes
+        echo "restoring $$copy"
+        cp -r "$$copy" new
+        if [ -n "$$(ls -A "$$changes")" ]; then cp "$$changes"/* new/pg_wal/; fi
+        # The newest changes are in a file that is not complete yet.
+        for f in new/pg_wal/*.partial; do
+          if [ -e "$$f" ] && [ ! -e "$${f%.partial}" ]; then mv "$$f" "$${f%.partial}"; fi
+        done
+        # The restore must reach the last change, otherwise something is missing.
+        last=$$(ls new/pg_wal | grep -E '^[0-9A-F]{24}$$' | sort -k 1.9,1.24 -k 1.1,1.8 | tail -n 1)
+        lsn=$$(pg_waldump "new/pg_wal/$$last" 2>/dev/null | sed -n 's/.* lsn: \([0-9A-F/]*\),.*/\1/p' | tail -n 1)
+        # No complete change in this file: up to its beginning.
+        echo "$${lsn:-$$(echo "$$last" | cut -c 9-16)/$$(echo "$$last" | cut -c 23-24)000000}" > expected
+        echo "last change: $$(cat expected)"
+        touch new/recovery.signal
+        chown -R postgres:postgres .
+        chmod 700 new
+        mv new docker
+    network_mode: none
+    volumes:
+      - database:/var/lib/postgresql
+      - ${BRICKSTOCK_BACKUP:?set the backup folder}:/backup:ro
+
+  database:
+    # Everything is in the volume already. PostgreSQL insists on this setting.
+    command: postgres -c restore_command=false
+    restart: "no"
+    # Healthy as soon as all changes are in. Stops if one is missing.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - |
+          state=$$(psql --username=postgres --tuples-only --no-align --command="SELECT CASE
+            WHEN pg_is_in_recovery() OR pg_last_wal_replay_lsn() IS NULL THEN 'wait'
+            WHEN pg_last_wal_replay_lsn() >= '$$(cat /var/lib/postgresql/19/expected)' THEN 'complete'
+            ELSE 'missing' END")
+          if [ "$$state" = missing ]; then echo "changes are missing in the backup" > /proc/1/fd/2; kill 1; fi
+          [ "$$state" = complete ]
+      start_period: 30m
+    depends_on:
+      prepare:
+        condition: service_completed_successfully

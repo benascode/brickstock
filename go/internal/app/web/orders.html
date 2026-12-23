@@ -1,5 +1,5 @@
 {{define "content"}}
-<p><a href="/order">Neue Bestellung</a></p>
+<p><a class="button" href="/order">Neue Bestellung</a></p>
 <ul class="rows">
   {{range .Data}}<li><a href="{{.URL}}"><strong>{{supplier .Supplier}}, {{date .CreatedAt}}</strong>
     <span>{{if not .Pieces}}Leer{{else}}{{.Pieces}} Teile{{if .Open}}, <span class="warn">{{.Open}} unterwegs</span>{{else}}, alles angekommen{{end}}{{end}}</span></a></li>
